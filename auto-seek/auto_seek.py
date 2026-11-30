@@ -170,7 +170,7 @@ def size_of(settings: dict) -> str:
 def model_id(size: str, stage: str) -> str:
     """Part of every cached result: another model, stage or rule recomputes
     older results."""
-    return f"{MODELS[size]['id']}/{stage}+t80p10d1"  # d1: rimming dropped
+    return f"{MODELS[size]['id']}/{stage}+t80p10d1w5"  # d1: rimming dropped, w5: walk back
 
 
 def chosen_size() -> str:
@@ -991,6 +991,14 @@ RULE = {
     "coarse_sure": 0.95,  # the coarse pass ends after a run of frames this sure
     "coarse_sure_run": 2,
     "refine_depth": 3,  # bisection rounds between the last miss and first hit
+    # After the start is found, step back while the stage stays this likely
+    # (one dip below it is bridged): an opening that is only fairly clear (a
+    # first touch, fingering) comes before the clear act the search stops at.
+    # Landing a little early, in the end of the build-up, beats skipping the
+    # opening (checked starts of 396 scenes: 88.6% -> 92.4% found).
+    "walk_low": 0.5,
+    "walk_step_s": 10,
+    "walk_max_s": 600,
 }
 EMPTY_FRAMES = "Too many frames of this scene came out blank to analyse it"
 
@@ -1160,6 +1168,32 @@ def search(
     if not found and all(score < rule["threshold"] for _, score in seen):
         start = plan[0] if plan else 0.0
     return start, seen
+
+
+def walk_back(start: float, score_one, rule: dict = RULE) -> float:
+    """The start moved back over the frames before it whose stage score is at
+    least `walk_low`, one frame below it bridged. `score_one(t)` scores one
+    frame (None for a blank one, bridged like a dip)."""
+    low = rule.get("walk_low")
+    if not low:
+        return start
+    step, t, dipped = rule["walk_step_s"], start, False
+    for _ in range(int(rule["walk_max_s"] // step)):
+        before = round(t - step, 2)
+        if before < 0:
+            break
+        score = score_one(before)
+        if score is not None and score >= low:
+            t, dipped = before, False
+            continue
+        earlier = round(before - step, 2)
+        if not dipped and earlier >= 0:
+            again = score_one(earlier)
+            if again is not None and again >= low:
+                t, dipped = earlier, True
+                continue
+        break
+    return t
 
 
 # ── analysis ──────────────────────────────────────────────────────────────
@@ -1611,6 +1645,13 @@ def analyse_scene(scene_id: str, server: dict, eager: bool = False) -> dict:
 
     try:
         start, scores = search(score_at, duration, general, eager=eager, on_phase=on_phase)
+        if any(score >= RULE["threshold"] for _, score in scores):  # a start was found
+
+            def one_at(t: float) -> float | None:
+                frames.score([t])
+                return stage_at(t)
+
+            start = walk_back(start, one_at)
     finally:
         with contextlib.suppress(OSError):
             os.remove(progress_path(scene_id))
