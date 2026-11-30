@@ -1039,3 +1039,17 @@ def test_a_page_request_pauses_a_background_scan(backend, monkeypatch):
     assert backend.load_timeline("1")["state"] == 1 and backend.load_timeline("2")["state"] == 1
     # Each scene's frames cut once: the resumed scan kept the frames it had.
     assert len(cut) == 2 * len(set(cut))
+
+
+def test_walk_back_moves_the_start_over_a_fairly_clear_opening(backend):
+    # Clear act from 300 s; a fairly clear opening (.6) from 250 s, one dip at 270 s; build-up (.3) before.
+    def score_one(t):
+        return 0.95 if t >= 300 else 0.6 if t >= 250 and t != 270 else 0.3
+    assert backend.walk_back(300, score_one) == 250
+    # Two dips in a row end the walk; a blank frame is bridged like a dip.
+    assert backend.walk_back(300, lambda t: 0.9 if t in (300, 290) else 0.2) == 290
+    assert backend.walk_back(300, lambda t: None if t == 290 else 0.7 if t >= 200 else 0.1) == 200
+    # Never before 0, never more than walk_max_s, and off when walk_low is unset.
+    assert backend.walk_back(30, lambda t: 0.9) == 0
+    assert backend.walk_back(1000, lambda t: 0.9) == 1000 - backend.RULE["walk_max_s"]
+    assert backend.walk_back(300, lambda t: 0.9, {**backend.RULE, "walk_low": None}) == 300
