@@ -25,6 +25,7 @@ def test_the_backend_runs_on_stashs_python(operation) -> None:
     # Stash's Docker image is Alpine: the musl runtime build.
     assert status["supported"], status
     assert status["platform"].startswith("linux-") and status["platform"].endswith("-musl")
-    model, runtime = sorted(status["files"])
-    assert model == "models/auto-seek-acts-b32-v1.onnx"
+    head, model, runtime = sorted(status["files"])
+    assert model == "models/auto-seek-acts-b32-v2.onnx"
+    assert head == "models/auto-seek-acts-b32-v2-head.onnx"
     assert runtime.startswith("runtime/ort-alpine-")

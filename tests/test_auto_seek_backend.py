@@ -382,17 +382,34 @@ def test_search_finds_the_start_and_stops_early(backend):
         return [0.97 if t >= 437 else 0.05 for t in times]
 
     start, scores = backend.search(score_at, 1200, {"previewSegments": 12}, stash_segments(backend))
-    # Coarse frames every 100 s, cut three at a time; the first two sure ones
-    # (500, 600) end that pass, so nothing after the batch holding 600 is cut.
-    assert calls[:3] == [[0, 100, 200], [300, 400, 500], [600, 700, 800]]
+    # Coarse frames every 100 s, cut three at a time; the first one that looks
+    # started (500) ends that pass: nothing after its batch is cut.
+    assert calls[:2] == [[0, 100, 200], [300, 400, 500]]
     # Scan 400..500, then bisection narrows the gap to within a few seconds.
     assert 437 <= start <= 437 + 15 / 8 + 1e-6
-    assert all(400 <= t <= 500 for batch in calls[3:] for t in batch)
-    # Cut but not needed: 700 and 800, and 460 and 475 after the first hit at 445.
-    assert len(scores) == sum(len(batch) for batch in calls) - 4
+    assert all(400 <= t <= 500 for batch in calls[2:] for t in batch)
+    # Bisection asks for one frame at a time.
+    assert all(len(batch) == 1 for batch in calls[4:])
+    # Cut but not needed: 460 and 475 after the first hit at 445.
+    assert len(scores) == sum(len(batch) for batch in calls) - 2
 
 
-def test_eager_search_asks_for_each_pass_at_once_with_the_same_answer(backend):
+def test_search_bisects_up_to_a_coarse_hit_the_scan_steps_stop_short_of(backend):
+    # Coarse frames ~86.8 s apart: 15 s scan steps from 260.3 end at 335.3,
+    # short of the coarse hit at 347. The start used to stay on 347, never
+    # bisected, whenever the jump lay in that last stretch.
+    calls = []
+
+    def score_at(times):
+        calls.append(list(times))
+        return [0.96 if t >= 340 else 0.02 for t in times]
+
+    start, _ = backend.search(score_at, 1041.6, {"previewSegments": 12})
+    assert 340 <= start < 342
+    assert backend.scan_times(260.3, 347, backend.RULE)[-2:] == [pytest.approx(335.3), 347]
+
+
+def test_eager_search_asks_for_bigger_batches_with_the_same_answer(backend):
     def scorer(calls):
         def score_at(times):
             calls.append(list(times))
@@ -402,11 +419,12 @@ def test_eager_search_asks_for_each_pass_at_once_with_the_same_answer(backend):
 
     lazy, eager = [], []
     rule = stash_segments(backend)
-    expected = backend.search(scorer(lazy), 1200, {"previewSegments": 12}, rule)
-    assert (
-        backend.search(scorer(eager), 1200, {"previewSegments": 12}, rule, eager=True) == expected
+    expected = backend.search(scorer(lazy), 1200, {"previewSegments": 12}, rule)[0]
+    assert backend.search(scorer(eager), 1200, {"previewSegments": 12}, rule, eager=True)[0] == (
+        expected
     )
-    assert len(eager[0]) == 12 and len(eager) == 3  # coarse, scan, bisection points
+    # Four coarse frames per batch, still stopping at the first hit (500).
+    assert eager[:2] == [[0, 100, 200, 300], [400, 500, 600, 700]]
     assert len(lazy) > len(eager)
 
 
@@ -764,6 +782,8 @@ def test_start_stage_and_model_settings(backend):
     # The large model wins over the accurate one, and reads its own head.
     assert backend.size_of({"accurateModel": True, "largeModel": True}) == "large"
     assert backend.size_of({"largeModel": False}) == "fast"
+    assert backend.MODELS["accurate"]["embedding"] == 1024 and "head" in backend.MODELS["accurate"]
+    assert all("head" in model and model["embedding"] for model in backend.MODELS.values())
     assert backend.MODELS["large"]["embedding"] == 1152 and "head" in backend.MODELS["large"]
     # Every stage and size caches under its own id, so a change recomputes.
     ids = {backend.model_id(size, stage) for size in backend.MODELS for stage in backend.STAGES}
@@ -830,10 +850,14 @@ def test_timeline_grid_runs_left_to_right(backend):
     assert backend.timeline_grid(1000, 10) == [10.0 * k for k in range(100)]
 
 
-def fake_scene(backend, monkeypatch, acts_at, duration=1800, settings=None):
+def fake_scene(backend, monkeypatch, acts_at, duration=1800, settings=None, head=False):
     """A scene the backend cuts and scores without ffmpeg or a model: the
-    model's act scores come from acts_at(time)."""
+    model's act scores come from acts_at(time). Without `head`, no model has a
+    timeline head: the timeline reads the model's own scores."""
     cut: list[float] = []
+    if not head:
+        for size in backend.MODELS:
+            monkeypatch.delitem(backend.MODELS[size], "head", raising=False)
 
     class Session:
         def score(self, pixels, features):
@@ -841,7 +865,7 @@ def fake_scene(backend, monkeypatch, acts_at, duration=1800, settings=None):
 
         def score_embedding(self, pixels, features):
             t = round(features[0] * duration, 2)  # the embedding says when it was cut
-            return 0.5, acts_at(t), [t] + [0.0] * 511
+            return 0.5, acts_at(t), [t] + [0.0] * (backend.MODEL.get("embedding", 512) - 1)
 
     settings = {} if settings is None else settings
     monkeypatch.setattr(
@@ -916,11 +940,13 @@ def test_timeline_head_scores_the_grid(backend, monkeypatch):
             out = []
             for row in rows:
                 acts = [0.01] * len(backend.ACTS)
-                acts[kiss] = 0.95 if row[512] >= 300 else 0.01  # the mean's time
+                acts[kiss] = 0.95 if row[backend.MODELS["accurate"]["embedding"]] >= 300 else 0.01  # the mean's time
                 out.append(acts)
             return out
 
-    cut, settings = fake_scene(backend, monkeypatch, acts_at, settings={"accurateModel": True})
+    cut, settings = fake_scene(
+        backend, monkeypatch, acts_at, settings={"accurateModel": True}, head=True
+    )
     monkeypatch.setattr(backend, "head_scorer", lambda: Head())
     backend.analyse_scene("1", {})  # the start search's frames must not seed the grid
     cut.clear()
