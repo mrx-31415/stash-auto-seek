@@ -60,39 +60,50 @@ VERIFIED_PATH = os.path.join(DATA_DIR, "verified.json")
 CACHE_PATH = os.path.join(DATA_DIR, "cache.sqlite3")
 WORKER_LOCK_PATH = os.path.join(DATA_DIR, "worker.lock")
 
-# The models: CLIP (LAION-2B) with its last blocks tuned to tell which acts a
-# frame shows, int8 weights, raw RGB bytes in. Two sizes: ViT-B/32 is quicker,
-# ViT-B/16 looks at four times the patches and finds starts more accurately
-# (v2: trained on more hand-checked frames, one layer kept in float because int8
-# distorted its act scores; v3: also told apart whose hand, and comes with a
-# timeline head that reads each frame together with the frames 10 s either
-# side). Pinned to a commit of https://huggingface.co/mrx-31415/auto-seek.
-HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/d7f37908fe152efa51633af3b6092b1f5c4ca8db/"
+# The models: image models with their last blocks tuned to tell which acts a
+# frame shows, int8 weights (the layers int8 distorts most kept in float), raw
+# RGB bytes in, each with a timeline head that reads a frame together with the
+# frames 10 s either side. Pinned to a commit of
+# https://huggingface.co/mrx-31415/auto-seek.
+HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/a8d5874671225723e5318a10a310cc3b0bc5ed03/"
 MODELS = {
+    # v2: CLIP ViT-B/32 (LAION-2B) trained on the current hand-checked frames
+    # (AUC .785 against .763 for v1), its patch layer kept in float.
     "fast": {
-        "path": "models/auto-seek-acts-b32-v1.onnx",
-        "url": HF + "auto-seek-acts-b32-v1.onnx",
-        "sha256": "685eb33581b8f2003c8ba0b3022b93da09ab5a0599e8d81bc2a8bbe566e528cb",
-        "size": 88670767,
-        "id": "acts-b32-v1",
-    },
-    "accurate": {
-        "path": "models/auto-seek-acts-b16-v3.onnx",
-        "url": HF + "auto-seek-acts-b16-v3.onnx",
-        "sha256": "9c835a21a6be3476e9f749248a2c7ffef54ab21ac112c5bbbcee2f6d70a4a3ae",
-        "size": 103118586,
-        "id": "acts-b16-v3",
+        "path": "models/auto-seek-acts-b32-v2.onnx",
+        "url": HF + "auto-seek-acts-b32-v2.onnx",
+        "sha256": "5a084eafb08f6213bd7ac0127337209b6dd992fc5ff9a6f08cc198152047ad41",
+        "size": 119177596,
+        "id": "acts-b32-v2",
         "embedding": 512,
         "head": {
-            "path": "models/auto-seek-acts-b16-v3-head.onnx",
-            "url": HF + "auto-seek-acts-b16-v3-head.onnx",
-            "sha256": "8fc08204cf5cd8d388382878244303683a1dd099fe364c9bf9ff64baf589d003",
+            "path": "models/auto-seek-acts-b32-v2-head.onnx",
+            "url": HF + "auto-seek-acts-b32-v2-head.onnx",
+            "sha256": "7dbed95970dbc06f43846301b3f2458ef8f4656aaf22f2f90b4b0646cd4c1041",
             "size": 2157796,
+        },
+    },
+    # v4: Meta's Perception Encoder (PE-Core-B/16) in place of CLIP B/16, the
+    # same tuning: tells acts apart clearly better on hand-checked frames (AUC
+    # .820 against .780), about 1.3 times the time per frame.
+    "accurate": {
+        "path": "models/auto-seek-acts-pecb16-v1.onnx",
+        "url": HF + "auto-seek-acts-pecb16-v1.onnx",
+        "sha256": "981bcfa53c95610ec74df799cc6e773e0eb73e70a5630d7cfb3240b1dbe62c7d",
+        "size": 147503076,
+        "id": "acts-pecb16-v1",
+        "embedding": 1024,
+        "head": {
+            "path": "models/auto-seek-acts-pecb16-v1-head.onnx",
+            "url": HF + "auto-seek-acts-pecb16-v1-head.onnx",
+            "sha256": "9961802688aa57f66a96a1cb4d4182403ba48f93f37fa9d4f0b62cac91f0ce50",
+            "size": 4254948,
         },
     },
     # Experimental: SigLIP2 SO400M/14 with its last 12 blocks tuned the same
     # way. Finds acts clearly more reliably on hand-checked frames, but takes
-    # about six times as long per frame as B/16 and is a 0.5 GB download.
+    # about five times as long per frame as the accurate model and is a 0.5 GB
+    # download.
     # The MatMuls int8 distorts most stay in float.
     "large": {
         "path": "models/auto-seek-acts-so400m-v1.onnx",
@@ -988,8 +999,6 @@ RULE = {
     "window_high": 0.8,  # ...and forward over ones not yet this sure
     "scan_min_step_s": 15,
     "scan_max_frames": 8,
-    "coarse_sure": 0.95,  # the coarse pass ends after a run of frames this sure
-    "coarse_sure_run": 2,
     "refine_depth": 3,  # bisection rounds between the last miss and first hit
     # After the start is found, step back while the stage stays this likely
     # (one dip below it is bridged): an opening that is only fairly clear (a
@@ -1069,14 +1078,18 @@ def scan_window(
 
 
 def scan_times(start: float, end: float, rule: dict) -> list[float]:
+    """Evenly spaced frames from `start` to `end`, both included: the end is
+    the coarse frame that already looked started, and a step that stopped
+    short of it left the start on that coarse frame, never bisected (16% of
+    120 traced scenes)."""
     if not end > start:
         return [end]
     step = max(rule["scan_min_step_s"], (end - start) / rule["scan_max_frames"])
     times, t = [], start
-    while t <= end + 1e-6 and len(times) <= rule["scan_max_frames"]:
+    while t < end - 1e-6 and len(times) < rule["scan_max_frames"]:
         times.append(t)
         t += step
-    return times
+    return [*times, end]
 
 
 def bisect_times(miss: float, hit: float, depth: int) -> list[float]:
@@ -1098,37 +1111,35 @@ def search(
 ) -> tuple[float, list[tuple[float, float]]]:
     """The start point, and every frame it looked at as (time, score). `score_at(times)` cuts
     and scores frames, returning None for a blank one; it is called in time
-    order with small batches, so the search can stop early. `eager` asks for
-    each pass's frames all at once instead, so they can be cut in parallel:
-    the same answer, sooner, for a few more frames' work. `on_phase(name)`
-    hears which pass is running: sampling, zooming, pinpointing."""
+    order with small batches, so the search can stop early. `eager` (someone
+    is watching) asks for a few more frames per batch, so they can be cut in
+    parallel: the same answer. `on_phase(name)` hears which pass is running:
+    sampling, zooming, pinpointing."""
     seen: list[tuple[float, float]] = []
     phase = on_phase or (lambda name: None)
+    size = FFMPEG_SLOTS if eager else FRAMES_PER_RUN
 
     def frames(times: list[float]):
-        if eager:
-            yield from zip(times, score_at(times), strict=True)
-            return
-        for i in range(0, len(times), FRAMES_PER_RUN):
-            batch = times[i : i + FRAMES_PER_RUN]
+        for i in range(0, len(times), size):
+            batch = times[i : i + size]
             yield from zip(batch, score_at(batch), strict=True)
 
     phase("sampling")
-    # Coarse pass: once a few frames in a row are clearly past the start, the
-    # later ones can't move the answer.
+    # Coarse pass, up to the first frame that looks started: the window below
+    # never reads a coarse frame after it, so the later ones were wasted work
+    # (24 of the 37 frames a watched scene scored, on 120 traced scenes).
     coarse_t: list[float] = []
     coarse: list[float] = []
-    looked = sure = 0
+    looked = 0
     for t, score in frames(coarse_times(duration, config, rule)):
         looked += 1
         if score is not None:
             coarse_t.append(t)
             coarse.append(score)
-        sure = sure + 1 if score is not None and score >= rule["coarse_sure"] else 0
-        if sure >= rule["coarse_sure_run"]:
-            break
+            if score >= rule["window_high"]:
+                break
     # With too many blank grabs the answer would come from position alone.
-    if len(coarse) * 2 < looked:
+    if len(coarse) * 2 < looked and not (coarse and coarse[-1] >= rule["window_high"]):
         raise ValueError(EMPTY_FRAMES)
     seen += list(zip(coarse_t, coarse, strict=True))
     phase("zooming")
@@ -1148,13 +1159,14 @@ def search(
     # The start lies between the last miss and the first hit: bisect the gap.
     if found and last_miss is not None:
         phase("pinpointing")
+        # One frame per round: three rounds score fewer frames than all seven
+        # points at once, and scoring, not cutting, is the slow part.
         points = bisect_times(last_miss, start, rule["refine_depth"])
-        known = dict(zip(points, score_at(points), strict=True)) if eager and points else {}
         low_i, high_i = 0, len(points) - 1
         while low_i <= high_i:
             middle = (low_i + high_i) // 2
             point = points[middle]
-            score = known[point] if point in known else score_at([point])[0]
+            score = score_at([point])[0]
             if score is not None:
                 seen.append((point, score))
             if score is not None and score >= rule["threshold"]:
@@ -1315,6 +1327,7 @@ class Frames:
         # With `embed`, each frame's embedding too (for the timeline head).
         self.embed, self.emb = embed, {}
         self.timings = {"cut": 0.0, "score": 0.0}
+        self.on_frame = None  # called after each frame is scored
 
     def score(self, times, again: bool = False) -> None:
         """Score frames not scored yet; `again`: those whose embedding is
@@ -1346,6 +1359,8 @@ class Frames:
                 self.emb[t] = emb
             if not (again and t in self.acts):
                 self.acts[t] = acts
+            if self.on_frame:
+                self.on_frame()
         self.timings["cut"] += t1 - t0
         self.timings["score"] += time.monotonic() - t1
 
@@ -1627,21 +1642,35 @@ def analyse_scene(scene_id: str, server: dict, eager: bool = False) -> dict:
         acts = frames.acts[round(t, 2)]
         return None if acts is None else stage_score(acts, stage)
 
-    def score_at(times: list[float]) -> list[float | None]:
+    def paired(t: float) -> float | None:
         # Each frame with its partner a few seconds later: a frame is only as
         # sure as the less sure of the two (a blank partner doesn't count).
-        frames.score([*times, *(partner(t) for t in times)] if pair else times)
-        out: list[float | None] = []
-        for t in times:
-            score, later = stage_at(t), stage_at(partner(t)) if pair else None
-            if score is not None and later is not None:
-                score = min(score, later)
-            if score is not None:
-                live.append([round(t, 2), round(score, 4)])
-                if eager:  # someone is watching the strip fill in
-                    write_progress(scene_id, duration, live, status["phase"])
-            out.append(score)
-        return out
+        score, later = stage_at(t), stage_at(partner(t)) if pair else None
+        return min(score, later) if score is not None and later is not None else score
+
+    def score_at(times: list[float]) -> list[float | None]:
+        drawn: set[float] = set()
+
+        def draw() -> None:
+            # Each bar as soon as its frames are scored, not once the batch is.
+            for t in times:
+                keys = (round(t, 2), round(partner(t), 2)) if pair else (round(t, 2),)
+                if t in drawn or not all(key in frames.acts for key in keys):
+                    continue
+                drawn.add(t)
+                score = paired(t)
+                if score is not None:
+                    live.append([round(t, 2), round(score, 4)])
+                    if eager:  # someone is watching the strip fill in
+                        write_progress(scene_id, duration, live, status["phase"])
+
+        frames.on_frame = draw
+        try:
+            frames.score([*times, *(partner(t) for t in times)] if pair else times)
+        finally:
+            frames.on_frame = None
+        draw()
+        return [paired(t) for t in times]
 
     try:
         start, scores = search(score_at, duration, general, eager=eager, on_phase=on_phase)

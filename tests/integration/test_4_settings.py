@@ -78,7 +78,7 @@ def test_start_and_model_settings(page, base_url, gql, configure, errors) -> Non
     group.locator(".auto-seek-group-name", has_text="Oral").click()
     eventually(gql, lambda s: "oral on him" in s.get("startStage", ""))
 
-    pick(page, group, "auto-seek-model", "Accurate (ViT-B/16)")
+    pick(page, group, "auto-seek-model", "Accurate (PE-Core ViT-B/16)")
     # Saving one keeps the others.
     final = eventually(gql, lambda s: s.get("accurateModel") is True)
     assert final["startStage"].startswith("acts:")
