@@ -441,14 +441,10 @@
   // already worked out (Analyse only when I ask); none fails as `missing`.
   async function analyseOnServer(id, peek) {
     for (;;) {
-      try {
-        const hit = await withTimeout(operation({ op: "analyse", scene_id: id, ...(peek && { peek: true }) }), ANALYSIS_TIMEOUT_MS);
-        if (hit.missing) throw Object.assign(new Error("This scene isn't analysed yet"), { missing: true });
-        return hit;
-      } catch (error) {
-        if (!/still downloading/i.test(error.message)) throw error;
-        await sleep(2000);
-      }
+      const hit = await withTimeout(operation({ op: "analyse", scene_id: id, ...(peek && { peek: true }) }), ANALYSIS_TIMEOUT_MS);
+      if (hit.missing) throw Object.assign(new Error("This scene isn't analysed yet"), { missing: true });
+      if (!hit.downloading) return hit;
+      await sleep(2000);
     }
   }
 

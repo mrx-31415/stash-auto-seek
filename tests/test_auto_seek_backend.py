@@ -228,8 +228,8 @@ def test_a_failed_download_stops_the_player_waiting(backend, monkeypatch):
     )
     with pytest.raises(backend.FilesMissing) as raised:
         backend.scorer(2)
-    # The player keeps polling only while the message says "still downloading".
-    assert "still downloading" not in str(raised.value)
+    # Only StillDownloading keeps the player waiting.
+    assert not isinstance(raised.value, backend.StillDownloading)
     assert "Couldn't download ONNX Runtime (404)" in str(raised.value)
 
 
@@ -645,9 +645,28 @@ def test_missing_files_start_the_download_only_when_allowed(backend, monkeypatch
     with pytest.raises(backend.FilesMissing, match="turned off"):
         backend.scorer(2, download=False)
     assert started == []  # "Don't download the model" is respected
-    with pytest.raises(backend.FilesMissing, match="still downloading"):
+    with pytest.raises(backend.StillDownloading, match="still downloading"):
         backend.scorer(2)
     assert started == [1]
+
+
+def test_analyse_replies_while_the_first_download_runs(backend, monkeypatch):
+    """Not an error (Stash would log each one while the player waits), but
+    a reply the player waits on; other missing files stay errors."""
+    monkeypatch.setattr(backend, "get_points", lambda args: {})
+
+    def downloading(*args, **kwargs):
+        raise backend.StillDownloading("The model is still downloading on the server")
+
+    monkeypatch.setattr(backend, "analyse_scene", downloading)
+    assert backend.analyse({"scene_id": "7"}, {}) == {"downloading": True}
+
+    def turned_off(*args, **kwargs):
+        raise backend.FilesMissing("downloads are turned off")
+
+    monkeypatch.setattr(backend, "analyse_scene", turned_off)
+    with pytest.raises(backend.FilesMissing, match="turned off"):
+        backend.analyse({"scene_id": "7"}, {})
 
 
 def test_analyse_answers_from_the_cache(backend, monkeypatch):
