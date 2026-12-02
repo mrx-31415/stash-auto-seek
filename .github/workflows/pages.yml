@@ -1,7 +1,8 @@
-name: Dev plugin source
+name: Site and dev plugin source
 
-# Rebuilds the dev plugin source (dev/index.yml) from main on every push.
-# Releases are served from the release assets, through the plugin hub.
+# Rebuilds the site (docs/) and the dev plugin source (dev/index.yml) from main
+# on every push. Releases are served from the release assets, through the
+# plugin hub.
 on:
   push:
     branches: [main]
@@ -20,7 +21,7 @@ jobs:
   deploy:
     environment:
       name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}dev/index.yml
+      url: ${{ steps.deployment.outputs.page_url }}
     runs-on: ubuntu-latest
     env:
       HUB_TOKEN: ${{ secrets.HUB_DISPATCH_TOKEN }}
@@ -33,7 +34,12 @@ jobs:
         with:
           python-version: "3.12"
       - run: python scripts/build.py --dev
-      - run: mkdir -p _site && cp -r dist/dev _site/dev
+      - run: cp -r dist/dev docs/dev
+      - uses: actions/configure-pages@v6
+      - uses: actions/jekyll-build-pages@v1
+        with:
+          source: ./docs
+          destination: ./_site
       - uses: actions/upload-pages-artifact@v4
         with:
           path: _site
