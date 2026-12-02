@@ -66,7 +66,7 @@ WORKER_LOCK_PATH = os.path.join(DATA_DIR, "worker.lock")
 # RGB bytes in, each with a timeline head that reads a frame together with the
 # frames 10 s either side. Pinned to a commit of
 # https://huggingface.co/mrx-31415/auto-seek.
-HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/a8d5874671225723e5318a10a310cc3b0bc5ed03/"
+HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/c9a0e95c13a3dfc41079580d4ca842a8670e1855/"
 MODELS = {
     # v2: CLIP ViT-B/32 (LAION-2B) trained on the current hand-checked frames
     # (AUC .785 against .763 for v1), its patch layer kept in float.
@@ -101,23 +101,24 @@ MODELS = {
             "size": 4254948,
         },
     },
-    # Experimental: SigLIP2 SO400M/14 with its last 12 blocks tuned the same
-    # way. Finds acts clearly more reliably on hand-checked frames, but takes
-    # about five times as long per frame as the accurate model and is a 0.5 GB
-    # download.
+    # Experimental: Meta's Perception Encoder PE-Core-L/14 (at 224 px) with its
+    # last 12 blocks tuned the same way, in place of SigLIP2 SO400M: tells acts
+    # apart a little better on hand-checked frames (AUC .842 against .830),
+    # finds as many starts, and is smaller (400 MB against 537 MB) and quicker.
+    # Still about four times as long per frame as the accurate model.
     # The MatMuls int8 distorts most stay in float.
     "large": {
-        "path": "models/auto-seek-acts-so400m-v1.onnx",
-        "url": HF + "auto-seek-acts-so400m-v1.onnx",
-        "sha256": "213451d58bacecfc7004a86bd164ee55d16dadf08969590154123a2ddf41635d",
-        "size": 537090458,
-        "id": "acts-so400m-v1",
-        "embedding": 1152,
+        "path": "models/auto-seek-acts-pecl14-v1.onnx",
+        "url": HF + "auto-seek-acts-pecl14-v1.onnx",
+        "sha256": "57abfbc742dc475b340f8a52251cc8369f16cf99d53a7152cb5e526defd39271",
+        "size": 399577917,
+        "id": "acts-pecl14-v1",
+        "embedding": 1024,
         "head": {
-            "path": "models/auto-seek-acts-so400m-v1-head.onnx",
-            "url": HF + "auto-seek-acts-so400m-v1-head.onnx",
-            "sha256": "c6d0ef6ff0a7a257a9f8ec0fa912921f0e9c2e4db157f21997adb5aa78fa498b",
-            "size": 4779236,
+            "path": "models/auto-seek-acts-pecl14-v1-head.onnx",
+            "url": HF + "auto-seek-acts-pecl14-v1-head.onnx",
+            "sha256": "779416c6f515b15020d3451c7ffdb18edf6583f47f927111863b61daccc0baf2",
+            "size": 4254948,
         },
     },
 }

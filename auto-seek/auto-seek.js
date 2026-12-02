@@ -2530,7 +2530,7 @@
   const MODEL_OPTIONS = [
     { value: "fast", label: "Fast (ViT-B/32)", note: "The default and the quickest: about 0.02 s of model time a frame on two CPU threads." },
     { value: "accurate", label: "Accurate (PE-Core ViT-B/16)", note: "Tells acts apart more reliably, finds starts more accurately (most of all where sex positions begin) and draws a steadier act timeline (each frame read with the frames 10 s either side); about four times as long per frame, a 150 MB download in place of the fast model." },
-    { value: "large", label: "Large (SO400M, experimental)", note: "Tells acts apart more reliably than the accurate model, but takes about five times as long per frame and is a 0.5 GB download." },
+    { value: "large", label: "Large (PE-Core ViT-L/14, experimental)", note: "Tells acts apart more reliably than the accurate model, but takes about four times as long per frame and is a 400 MB download." },
   ];
 
   function StartSettings({ pluginID }) {
