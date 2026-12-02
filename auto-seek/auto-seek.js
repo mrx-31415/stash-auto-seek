@@ -2630,7 +2630,7 @@
       h("div", { className: "setting auto-seek-model" },
         h("div", null,
           h("h3", null, "Model"),
-          h("div", { className: "sub-heading" }, "Only the chosen model is downloaded (about 90 MB). Changing it works out start points again.")),
+          h("div", { className: "sub-heading" }, "Only the chosen model is downloaded (120 MB for the fast one, up to 0.5 GB for the large one). Changing it works out start points again.")),
         h("div", null, h(Select, {
           ...selectProps,
           inputId: "auto-seek-model-select",

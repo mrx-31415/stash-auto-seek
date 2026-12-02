@@ -581,7 +581,7 @@ def unpack(entry: dict, archive: str) -> None:
 
 def remove_unused(verified: dict) -> None:
     """Delete downloads an earlier version pinned (an older model, or the
-    other model size), so a switch doesn't leave 90 MB behind."""
+    other model size), so a switch doesn't leave 120 MB or more behind."""
     wanted = {entry["path"] for entry in FILES}
     root = os.path.realpath(FILES_DIR)
     for path in [path for path in verified if path not in wanted]:
