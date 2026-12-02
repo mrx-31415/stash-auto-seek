@@ -1322,6 +1322,10 @@ class FilesMissing(ValueError):
     """The model or ONNX Runtime isn't on the server (yet)."""
 
 
+class StillDownloading(FilesMissing):
+    """The files are on their way: worth waiting for, not an error."""
+
+
 def scorer(threads: int, download: bool = True) -> ort_api.Session:
     """The chosen model, loaded once per process. Missing files start the
     download unless `download` is off (the viewer turned downloads off)."""
@@ -1344,7 +1348,7 @@ def scorer(threads: int, download: bool = True) -> ort_api.Session:
             if current.get("error") and not current.get("downloading"):
                 # Not "still downloading": the player stops waiting and says why.
                 raise FilesMissing(f"{current['error']}; Auto Seek tries again in a few minutes")
-            raise FilesMissing("The model is still downloading on the server")
+            raise StillDownloading("The model is still downloading on the server")
         model = model_bytes()
         read = time.monotonic()
         _scorer.clear()
@@ -1873,7 +1877,12 @@ def analyse(args: dict, server: dict) -> dict:
         return point
     if args.get("peek"):  # only what is known: the viewer analyses on request
         return {"missing": True}
-    return analyse_scene(scene_id, server, eager=True)
+    try:
+        return analyse_scene(scene_id, server, eager=True)
+    except StillDownloading:
+        # A reply, not an error: Stash logs every error a plugin returns, and
+        # the player asks every two seconds until the first download is done.
+        return {"downloading": True}
 
 
 def done_ids(ids: list[str], current_id: str) -> set[str]:
