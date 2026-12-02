@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="theme-color" content="#0b1220">
+    <meta name="description" content="{{ page.description | default: site.description | escape }}">
+    <script>document.documentElement.classList.add('js');</script>
+    <title>{% if page.title and page.title != site.title %}{{ page.title }} · {% endif %}{{ site.title }}</title>
+    <link rel="icon" href="{{ '/assets/auto-seek.svg' | relative_url }}" type="image/svg+xml">
+    <link rel="stylesheet" href="{{ '/assets/site.css' | relative_url }}">
+    {% if page.css %}<link rel="stylesheet" href="{{ '/assets/' | append: page.css | relative_url }}">{% endif %}
+  </head>
+  <body>
+    <a class="skip-link" href="#content">Skip to content</a>
+    <header class="site-header">
+      <nav class="nav wrap" aria-label="Primary navigation">
+        <a class="brand" href="{{ '/' | relative_url }}">
+          <img src="{{ '/assets/auto-seek.svg' | relative_url }}" alt="" width="36" height="36">
+          <span>Auto Seek</span>
+        </a>
+        <button class="nav-toggle" type="button" aria-expanded="false" aria-controls="site-links">Menu</button>
+        <div class="nav-links" id="site-links">
+          <a href="{{ '/' | relative_url }}">Overview</a>
+          <a href="{{ '/guide/' | relative_url }}">Guide</a>
+          <a href="https://mrx-31415.github.io/stash-curator/">Stash Curator</a>
+          <a href="https://github.com/mrx-31415/stash-auto-seek">GitHub</a>
+        </div>
+      </nav>
+    </header>
+    <main id="content" class="wrap{% if page.wide %} wide{% endif %}">
+      {{ content }}
+    </main>
+    <footer class="site-footer wrap">
+      <p>Auto Seek is licensed under <a href="https://github.com/mrx-31415/stash-auto-seek/blob/main/LICENSE">AGPL-3.0</a>.</p>
+    </footer>
+    <script>
+      const button = document.querySelector('.nav-toggle');
+      button.addEventListener('click', () => {
+        const open = button.getAttribute('aria-expanded') === 'true';
+        button.setAttribute('aria-expanded', String(!open));
+        document.querySelector('#site-links').classList.toggle('open', !open);
+      });
+    </script>
+  </body>
+</html>
