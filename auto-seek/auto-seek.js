@@ -1048,7 +1048,7 @@
       case "downloading":
         return `Downloading the model, ${mb(progress.received)} of ${mb(progress.total)} MB (first time only)…`;
       case "waiting-download":
-        return progress.error ? `The model download failed: ${progress.error}` : "Preparing to download the model (first time only)…";
+        return progress.error || "Preparing to download the model (first time only)…";
       case "loading": return "Loading the model…";
       case "sampling": return "Looking through the scene…";
       case "zooming": return "Zooming in…";
