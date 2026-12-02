@@ -24,9 +24,10 @@ packages are needed.
    and add `https://mrx-31415.github.io/stash-plugins/main/index.yml`.
 2. Install **Auto Seek**, then select **Reload plugins**.
 3. Open Stash in your browser once. Auto Seek then downloads, in the background on the
-   server, its image model (about 90 MB for the fast model, 103 MB for the accurate
-   one, from [Hugging Face](https://huggingface.co/mrx-31415/auto-seek)) and an ONNX
-   Runtime build for your server (8–80 MB). Each file is checked against a pinned
+   server, its image model (about 120 MB for the fast model, 150 MB for the accurate
+   one and 0.5 GB for the large one, from
+   [Hugging Face](https://huggingface.co/mrx-31415/auto-seek)) and an ONNX Runtime
+   build for your server (6–13 MB). Each file is checked against a pinned
    checksum.
 
 Installed from Curator's source (`https://mrx-31415.github.io/stash-curator/index.yml`)?
@@ -95,10 +96,15 @@ rare acts (69, titjob, fingering, tease) are found less reliably.
 Changing **Start at** works the start points out again with the new choice. Starts
 you marked with the flag stay.
 
-**Model** picks between two sizes of the same model. **Fast** (the default) takes about
-0.15 s a frame on two CPU threads. **Accurate** takes about four times as long and
-finds starts more accurately, most of all where sex positions begin. Only the chosen
-model is downloaded, and switching works the start points out again.
+**Model** picks one of three models:
+
+| Model | |
+|---|---|
+| **Fast** (default, ViT-B/32, 120 MB) | The quickest. |
+| **Accurate** (PE-Core ViT-B/16, 150 MB) | Tells acts apart more reliably and finds starts more accurately, most of all where sex positions begin. It reads each frame with the frames 10 s either side, so the timeline is steadier too. About four times as long per frame. |
+| **Large** (SO400M, 0.5 GB, *experimental*) | More reliable than Accurate, but about five times as long per frame again. |
+
+Only the chosen model is downloaded, and switching works the start points out again.
 
 ## The act timeline
 

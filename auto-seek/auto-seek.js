@@ -1048,7 +1048,7 @@
       case "downloading":
         return `Downloading the model, ${mb(progress.received)} of ${mb(progress.total)} MB (first time only)…`;
       case "waiting-download":
-        return progress.error ? `The model download failed: ${progress.error}` : "Preparing to download the model (first time only)…";
+        return progress.error || "Preparing to download the model (first time only)…";
       case "loading": return "Loading the model…";
       case "sampling": return "Looking through the scene…";
       case "zooming": return "Zooming in…";
@@ -2630,7 +2630,7 @@
       h("div", { className: "setting auto-seek-model" },
         h("div", null,
           h("h3", null, "Model"),
-          h("div", { className: "sub-heading" }, "Only the chosen model is downloaded (about 90 MB). Changing it works out start points again.")),
+          h("div", { className: "sub-heading" }, "Only the chosen model is downloaded (120 MB for the fast one, up to 0.5 GB for the large one). Changing it works out start points again.")),
         h("div", null, h(Select, {
           ...selectProps,
           inputId: "auto-seek-model-select",

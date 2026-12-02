@@ -42,6 +42,7 @@ import sys
 import tarfile
 import tempfile
 import time
+import urllib.parse
 import urllib.request
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
@@ -201,17 +202,33 @@ def choose(size: str) -> None:
     FILES = files_needed()
 
 
-# ONNX Runtime per platform: Microsoft's release builds, and for musl (Stash's
-# Docker image is Alpine) Alpine's own build with the libraries it needs. Only
-# the files named in "members" are kept, under "path".
-ORT = "https://github.com/microsoft/onnxruntime/releases/download/v1.31.1/"
+# ONNX Runtime per platform: Microsoft's builds (repacked from the NuGet
+# package by scripts/package_ort_runtime.py, in the layout of Microsoft's
+# release archives, since their GitHub repository went away in November 2026),
+# and for musl (Stash's Docker image is Alpine) Alpine's own build with the
+# libraries it needs. Only the files named in "members" are kept, under "path".
+# Hosted next to the models, pinned to a commit, with a GitHub release as the
+# fallback: the sha256 pin holds for every copy.
+RUNTIME_HF = (
+    "https://huggingface.co/mrx-31415/auto-seek/resolve/8eb9d9710ae0dee081f11d002e511ec1c74a747e/runtime/"
+)
+RUNTIME_GH = "https://github.com/mrx-31415/stash-auto-seek/releases/download/auto-seek-runtime-v2/"
 MUSL = "https://github.com/mrx-31415/stash-curator/releases/download/auto-seek-runtime-v1/"
+
+
+def hosted(name: str, *more: str) -> dict:
+    """Where a runtime archive is fetched from, in order."""
+    return {"url": RUNTIME_HF + name, "mirrors": [RUNTIME_GH + name, *more]}
+
+
 RUNTIMES = {
     "linux-x64-glibc": {
         "path": "runtime/ort-1.31.1-linux-x64",
-        "url": ORT + "onnxruntime-linux-x64-1.31.1.tgz",
-        "sha256": "c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9",
-        "size": 11413655,
+        **hosted("onnxruntime-linux-x64-1.31.1.tgz"),
+        "sha256": "659b4c6285679cc379638bd41f74b883ed89b1b9c73f66cf3908c06fa10a71cb",
+        # Microsoft's own archive, as earlier versions fetched it.
+        "replaces": "c849e36a1ef3e22d4ff217b9d1ce4a3cf5b9467b975610913ae959ad5b16bdc9",
+        "size": 11146837,
         "members": {
             "onnxruntime-linux-x64-1.31.1/lib/libonnxruntime.so.1.31.1": "libonnxruntime.so",
             "onnxruntime-linux-x64-1.31.1/LICENSE": "LICENSE",
@@ -221,9 +238,11 @@ RUNTIMES = {
     },
     "linux-arm64-glibc": {
         "path": "runtime/ort-1.31.1-linux-arm64",
-        "url": ORT + "onnxruntime-linux-aarch64-1.31.1.tgz",
-        "sha256": "5317505e2da99be65f8e2775ba3c2afd6d2961fd78aba1bd8f56159f48820c78",
-        "size": 10332381,
+        **hosted("onnxruntime-linux-aarch64-1.31.1.tgz"),
+        "sha256": "1a4417ca669e2bf8a35ac3081f837cf621b1a1c757ce13c0cb836ed9191c4cbf",
+        # Microsoft's own archive, as earlier versions fetched it.
+        "replaces": "5317505e2da99be65f8e2775ba3c2afd6d2961fd78aba1bd8f56159f48820c78",
+        "size": 10100924,
         "members": {
             "onnxruntime-linux-aarch64-1.31.1/lib/libonnxruntime.so.1.31.1": "libonnxruntime.so",
             "onnxruntime-linux-aarch64-1.31.1/LICENSE": "LICENSE",
@@ -233,9 +252,11 @@ RUNTIMES = {
     },
     "macos-arm64": {
         "path": "runtime/ort-1.31.1-macos-arm64",
-        "url": ORT + "onnxruntime-osx-arm64-1.31.1.tgz",
-        "sha256": "2e1344a1926ee50eb25b38153cb6992c3567515aef0e677a1a520a1798896d6f",
-        "size": 36936435,
+        **hosted("onnxruntime-osx-arm64-1.31.1.tgz"),
+        "sha256": "61b9e38c3693672e13c31b7f7fb9b8cb56a7a1805be22042489668f82493fc94",
+        # Microsoft's own archive, as earlier versions fetched it.
+        "replaces": "2e1344a1926ee50eb25b38153cb6992c3567515aef0e677a1a520a1798896d6f",
+        "size": 12557151,
         "members": {
             "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib": "libonnxruntime.dylib",
             "onnxruntime-osx-arm64-1.31.1/LICENSE": "LICENSE",
@@ -245,9 +266,11 @@ RUNTIMES = {
     },
     "windows-x64": {
         "path": "runtime/ort-1.31.1-windows-x64",
-        "url": ORT + "onnxruntime-win-x64-1.31.1.zip",
-        "sha256": "5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c",
-        "size": 82929944,
+        **hosted("onnxruntime-win-x64-1.31.1.zip"),
+        "sha256": "b9104684d2d7aebfbc202e3f805c0132e1983e7d899dec2384a6dc49935f3deb",
+        # Microsoft's own archive, as earlier versions fetched it.
+        "replaces": "5869e26bb25314375f2d5ef1877e3ea06b1543d6c710e6e4a1ec2f7177ab4b2c",
+        "size": 6366379,
         "members": {
             "onnxruntime-win-x64-1.31.1/lib/onnxruntime.dll": "onnxruntime.dll",
             "onnxruntime-win-x64-1.31.1/LICENSE": "LICENSE",
@@ -257,9 +280,11 @@ RUNTIMES = {
     },
     "windows-arm64": {
         "path": "runtime/ort-1.31.1-windows-arm64",
-        "url": ORT + "onnxruntime-win-arm64-1.31.1.zip",
-        "sha256": "817f4129073f84f81cde3ff92b1a4e06d007691e7208deed08a8b6d6df143f7f",
-        "size": 85851069,
+        **hosted("onnxruntime-win-arm64-1.31.1.zip"),
+        "sha256": "b4753da5c49991eec1c814f2245d34628b78f5d6eda2410fbdde99546f37b463",
+        # Microsoft's own archive, as earlier versions fetched it.
+        "replaces": "817f4129073f84f81cde3ff92b1a4e06d007691e7208deed08a8b6d6df143f7f",
+        "size": 6342438,
         "members": {
             "onnxruntime-win-arm64-1.31.1/lib/onnxruntime.dll": "onnxruntime.dll",
             "onnxruntime-win-arm64-1.31.1/LICENSE": "LICENSE",
@@ -270,7 +295,7 @@ RUNTIMES = {
     # Built by scripts/build_auto_seek_runtime.sh (Alpine 3.23, ONNX Runtime 1.23).
     "linux-x64-musl": {
         "path": "runtime/ort-alpine-3.23-x64",
-        "url": MUSL + "onnxruntime-alpine-3.23-x86_64.tar.gz",
+        **hosted("onnxruntime-alpine-3.23-x86_64.tar.gz", MUSL + "onnxruntime-alpine-3.23-x86_64.tar.gz"),
         "sha256": "0534728cbec0ee55f04a57487b362c70f132951d9cc3d93b1ab4cb46ff5a3dd5",
         "size": 8956690,
         "members": "*",
@@ -278,7 +303,7 @@ RUNTIMES = {
     },
     "linux-arm64-musl": {
         "path": "runtime/ort-alpine-3.23-arm64",
-        "url": MUSL + "onnxruntime-alpine-3.23-aarch64.tar.gz",
+        **hosted("onnxruntime-alpine-3.23-aarch64.tar.gz", MUSL + "onnxruntime-alpine-3.23-aarch64.tar.gz"),
         "sha256": "1d1f351097f96aae6b3e8e0e8ed04500830cda45529addcbb5b5eb5b2227287c",
         "size": 7904545,
         "members": "*",
@@ -286,7 +311,7 @@ RUNTIMES = {
     },
     "linux-armv7-musl": {
         "path": "runtime/ort-alpine-3.23-armv7",
-        "url": MUSL + "onnxruntime-alpine-3.23-armv7.tar.gz",
+        **hosted("onnxruntime-alpine-3.23-armv7.tar.gz", MUSL + "onnxruntime-alpine-3.23-armv7.tar.gz"),
         "sha256": "99fdc41382c08f5afeb9f067d2e236fe435103366bc8b9d23233f4793ee8f297",
         "size": 7822880,
         "members": "*",
@@ -320,6 +345,9 @@ def files_needed() -> tuple[dict, ...]:
 
 
 LOCK_STALE_SECONDS = 120
+# After a failed download, wait this long before ensure() tries again: every
+# open player asks, and a host that is down won't be back in two seconds.
+RETRY_SECONDS = 300
 CHUNK = 1 << 20
 
 
@@ -361,10 +389,11 @@ def target_of(entry: dict) -> str:
 def file_ready(entry: dict, verified: dict) -> bool:
     """A file counts as ready when it is in place (with the pinned size, for a
     plain file) and was hashed once after download (hashing 89 MB on every
-    status call would cost more than the call itself)."""
+    status call would cost more than the call itself). A runtime unpacked from
+    the archive an entry `replaces` holds the same library, so it counts too."""
     target = target_of(entry)
     return (
-        verified.get(entry["path"]) == entry["sha256"]
+        verified.get(entry["path"]) in (entry["sha256"], entry.get("replaces"))
         and os.path.isfile(target)
         and ("members" in entry or os.path.getsize(target) == entry["size"])
     )
@@ -398,11 +427,27 @@ def status() -> dict:
     }
 
 
+def failed_recently() -> bool:
+    """The last download of the files needed now failed less than
+    RETRY_SECONDS ago."""
+    state = read_json(STATE_PATH, {})
+    if state.get("state") != "error" or state.get("files") != [e["path"] for e in FILES]:
+        return False
+    try:
+        failed = datetime.strptime(state["updated_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+    except (KeyError, TypeError, ValueError):
+        return False
+    return 0 <= (datetime.now(UTC) - failed).total_seconds() < RETRY_SECONDS
+
+
 def ensure() -> dict:
-    """Start the background download unless everything is present or a
-    download is already running. Returns at once."""
+    """Start the background download unless everything is present, a
+    download is already running, or the last one failed only just now.
+    Returns at once."""
     current = status()
     if current["ready"] or current["downloading"] or not current["supported"]:
+        return current
+    if failed_recently():
         return current
     os.makedirs(DATA_DIR, exist_ok=True)
     with open(LOCK_PATH, "w", encoding="utf-8") as lock:
@@ -423,9 +468,14 @@ def ensure() -> dict:
     return {**status(), "downloading": True}
 
 
+def sources(entry: dict) -> list[str]:
+    return [entry["url"], *entry.get("mirrors", ())]
+
+
 def fetch(entry: dict, progress) -> None:
     """Download one file, resuming a partial copy, verify its hash, and put it
-    in place (unpacking the wanted members of an archive)."""
+    in place (unpacking the wanted members of an archive). Each host is tried
+    in turn: the hash is pinned, so any of them will do."""
     archive = "members" in entry
     target = os.path.join(FILES_DIR, entry["path"])
     if archive:
@@ -434,12 +484,37 @@ def fetch(entry: dict, progress) -> None:
         partial = target + ".part"
     os.makedirs(os.path.dirname(partial), exist_ok=True)
     os.makedirs(os.path.dirname(target), exist_ok=True)
+    errors = []
+    for url in sources(entry):
+        try:
+            fetch_from(url, entry, partial, progress)
+            break
+        except (OSError, ValueError) as error:  # URLError and HTTPError are OSErrors
+            errors.append(error)
+    else:
+        if len(errors) == 1:
+            raise errors[0]
+        raise OSError("; ".join(f"{host_of(url)}: {error}" for url, error in zip(sources(entry), errors)))
+    if archive:
+        unpack(entry, partial)
+        os.remove(partial)
+    else:
+        os.replace(partial, target)
+
+
+def host_of(url: str) -> str:
+    return urllib.parse.urlsplit(url).netloc
+
+
+def fetch_from(url: str, entry: dict, partial: str, progress) -> None:
+    """Bring `partial` up to the whole file from one host and check its hash
+    (a copy that fails it is removed, so the next host starts afresh)."""
     offset = os.path.getsize(partial) if os.path.isfile(partial) else 0
     if offset > entry["size"]:
         os.remove(partial)
         offset = 0
     if offset < entry["size"]:
-        request = urllib.request.Request(entry["url"], headers={"User-Agent": "stash-auto-seek"})
+        request = urllib.request.Request(url, headers={"User-Agent": "stash-auto-seek"})
         if offset:
             request.add_header("Range", f"bytes={offset}-")
         with urllib.request.urlopen(request, timeout=60) as response:
@@ -458,11 +533,6 @@ def fetch(entry: dict, progress) -> None:
     if digest.hexdigest() != entry["sha256"]:
         os.remove(partial)
         raise ValueError(f"{entry['path']} failed its checksum; it will be fetched again")
-    if archive:
-        unpack(entry, partial)
-        os.remove(partial)
-    else:
-        os.replace(partial, target)
 
 
 def unpack(entry: dict, archive: str) -> None:
@@ -511,7 +581,7 @@ def unpack(entry: dict, archive: str) -> None:
 
 def remove_unused(verified: dict) -> None:
     """Delete downloads an earlier version pinned (an older model, or the
-    other model size), so a switch doesn't leave 90 MB behind."""
+    other model size), so a switch doesn't leave 120 MB or more behind."""
     wanted = {entry["path"] for entry in FILES}
     root = os.path.realpath(FILES_DIR)
     for path in [path for path in verified if path not in wanted]:
@@ -553,7 +623,11 @@ def download() -> None:
                     os.utime(LOCK_PATH)
 
             progress(0)
-            fetch(entry, progress)
+            try:
+                fetch(entry, progress)
+            except Exception as error:
+                what = "ONNX Runtime" if "members" in entry else "the model"
+                raise RuntimeError(f"Couldn't download {what} ({error})") from error
             verified[entry["path"]] = entry["sha256"]
             write_json(VERIFIED_PATH, verified)
         remove_unused(verified)
@@ -561,7 +635,13 @@ def download() -> None:
     except Exception as error:  # reported to the UI through status()
         write_json(
             STATE_PATH,
-            {"state": "error", "error": str(error), "received": 0, "updated_at": now()},
+            {
+                "state": "error",
+                "error": str(error),
+                "files": [entry["path"] for entry in FILES],
+                "received": 0,
+                "updated_at": now(),
+            },
         )
     finally:
         with contextlib.suppress(OSError):
@@ -1260,7 +1340,10 @@ def scorer(threads: int, download: bool = True) -> ort_api.Session:
                 raise FilesMissing(
                     "The model isn't downloaded: downloads are turned off in Auto Seek's settings"
                 )
-            ensure()
+            current = ensure()
+            if current.get("error") and not current.get("downloading"):
+                # Not "still downloading": the player stops waiting and says why.
+                raise FilesMissing(f"{current['error']}; Auto Seek tries again in a few minutes")
             raise FilesMissing("The model is still downloading on the server")
         model = model_bytes()
         read = time.monotonic()

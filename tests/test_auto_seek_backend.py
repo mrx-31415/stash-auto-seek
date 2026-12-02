@@ -43,6 +43,9 @@ def server():
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
+            if self.path not in files:
+                self.send_error(404)
+                return
             body = files[self.path]
             ranges.append(self.headers.get("Range"))
             start = (
@@ -163,6 +166,89 @@ def test_abandoned_lock_allows_a_new_download(backend, server, monkeypatch):
 
     assert backend.ensure()["downloading"]
     assert len(started) == 1
+
+
+def test_a_host_that_is_down_falls_back_to_the_next(backend, server):
+    base, files, _ = server
+    item = entry(base, files, "a.bin", b"runtime bytes")
+    item["mirrors"] = [item["url"]]
+    item["url"] = f"{base}/gone/a.bin"  # 404, as Microsoft's releases are now
+    backend.FILES = (item,)
+    Path(backend.DATA_DIR).mkdir()
+    Path(backend.LOCK_PATH).write_text("1")
+
+    backend.download()
+
+    assert Path(backend.FILES_DIR, "sub", "a.bin").read_bytes() == b"runtime bytes"
+    assert backend.status()["ready"]
+
+
+def test_every_host_down_names_each_and_is_remembered(backend, server):
+    base, files, _ = server
+    item = entry(base, files, "a.bin", b"x")
+    item["url"], item["mirrors"] = f"{base}/one/a.bin", [f"{base}/two/a.bin"]
+    backend.FILES = (item,)
+    Path(backend.DATA_DIR).mkdir()
+    Path(backend.LOCK_PATH).write_text("1")
+
+    backend.download()
+
+    status = backend.status()
+    assert not status["ready"] and not status["downloading"]
+    assert status["error"].startswith("Couldn't download the model (")
+    assert status["error"].count("404") == 2
+    assert json.loads(Path(backend.STATE_PATH).read_text())["files"] == ["sub/a.bin"]
+
+
+def test_a_failed_download_waits_before_trying_again(backend, server, monkeypatch):
+    base, files, _ = server
+    backend.FILES = (entry(base, files, "a.bin", b"x"),)
+    started = []
+    monkeypatch.setattr(backend.subprocess, "Popen", lambda args, **options: started.append(args))
+    failed = {"state": "error", "error": "HTTP Error 404", "files": ["sub/a.bin"]}
+    Path(backend.DATA_DIR).mkdir()
+
+    backend.write_json(backend.STATE_PATH, {**failed, "updated_at": backend.now()})
+    assert backend.ensure()["error"] == "HTTP Error 404" and started == []
+
+    # Another model size needs other files: no reason to wait.
+    backend.write_json(backend.STATE_PATH, {**failed, "files": ["other"], "updated_at": backend.now()})
+    assert backend.ensure()["downloading"] and len(started) == 1
+    os.remove(backend.LOCK_PATH)
+
+    long_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - backend.RETRY_SECONDS - 5))
+    backend.write_json(backend.STATE_PATH, {**failed, "updated_at": long_ago})
+    assert backend.ensure()["downloading"] and len(started) == 2
+
+
+def test_a_failed_download_stops_the_player_waiting(backend, monkeypatch):
+    monkeypatch.setattr(backend, "platform_key", lambda: next(iter(backend.RUNTIMES)))
+    monkeypatch.setattr(
+        backend, "ensure", lambda: {"error": "Couldn't download ONNX Runtime (404)", "downloading": False}
+    )
+    with pytest.raises(backend.FilesMissing) as raised:
+        backend.scorer(2)
+    # The player keeps polling only while the message says "still downloading".
+    assert "still downloading" not in str(raised.value)
+    assert "Couldn't download ONNX Runtime (404)" in str(raised.value)
+
+
+def test_a_runtime_from_the_archive_it_replaces_still_counts(backend):
+    runtime = {**next(iter(backend.RUNTIMES.values())), "path": "runtime/x"}
+    library = Path(backend.target_of(runtime))
+    library.parent.mkdir(parents=True)
+    library.write_bytes(b"lib")
+    assert backend.file_ready(runtime, {"runtime/x": runtime["replaces"]})
+    assert not backend.file_ready(runtime, {"runtime/x": "0" * 64})
+
+
+def test_every_runtime_has_a_pinned_primary_and_a_fallback(backend):
+    for key, runtime in backend.RUNTIMES.items():
+        hosts = backend.sources(runtime)
+        assert len(hosts) >= 2, key
+        assert all(url.startswith("https://") for url in hosts), key
+        assert "github.com/microsoft/" not in " ".join(hosts), key
+        assert "/resolve/main/" not in hosts[0], key  # pinned to a commit
 
 
 def test_start_point_cache_round_trip(backend):

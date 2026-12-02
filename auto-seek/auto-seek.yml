@@ -81,5 +81,5 @@ settings:
     type: NUMBER
   disableDownload:
     displayName: Don't download the model
-    description: Auto Seek fetches its 90 MB image model and an ONNX Runtime build for this server (10–80 MB) in the background soon after installation. Turn this on to prevent that; Auto Seek then stays unavailable.
+    description: Auto Seek fetches its image model (about 120 MB for the fast one) and an ONNX Runtime build for this server (6–13 MB) in the background soon after installation. Turn this on to prevent that; Auto Seek then stays unavailable.
     type: BOOLEAN
