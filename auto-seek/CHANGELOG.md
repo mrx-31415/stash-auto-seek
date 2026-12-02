@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.4.0...auto-seek-v0.4.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* don't log errors while the first download runs ([#37](https://github.com/mrx-31415/stash-auto-seek/issues/37)) ([ce6fde4](https://github.com/mrx-31415/stash-auto-seek/commit/ce6fde4552d4e81f80b75194127a2ec2d947b230))
+
 ## [0.4.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.3.1...auto-seek-v0.4.0) (2026-12-02)
 
 
