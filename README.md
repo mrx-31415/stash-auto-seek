@@ -9,8 +9,8 @@ spot, a flag on the player fixes that scene for good. You choose what counts as 
 start, from kissing to sex positions, and a timeline under the player maps every act
 it sees across the scene, to jump to and zoom into.
 
-[See it in action](https://mrx-31415.github.io/stash-curator/auto-seek/) ·
-[Guide](https://mrx-31415.github.io/stash-curator/auto-seek-guide/)
+[See it in action](https://mrx-31415.github.io/stash-auto-seek/) ·
+[Guide](https://mrx-31415.github.io/stash-auto-seek/guide/)
 
 ## Install
 
@@ -77,6 +77,12 @@ timeline through `window.AutoSeekExtensions` (see "extensions" in `auto-seek.js`
 use it, copy the folder next to an installed Auto Seek, so that the two folders are
 siblings in Stash's plugins folder, and reload plugins. The integration tests install
 it the same way.
+
+### The site
+
+`docs/` is the site at https://mrx-31415.github.io/stash-auto-seek/ (Jekyll, built by
+the Pages workflow together with the dev source in `dev/`). It moved here from
+stash-curator; the old Auto Seek pages there redirect to it.
 
 ## License
 
