@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.2](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.4.1...auto-seek-v0.4.2) (2026-12-03)
+
+
+### Bug Fixes
+
+* let the act panel scroll into view on themes that lock the player to the window ([#40](https://github.com/mrx-31415/stash-auto-seek/issues/40)) ([73d4e16](https://github.com/mrx-31415/stash-auto-seek/commit/73d4e161c14f3ad2e150de1a2b0531365447e9de))
+
 ## [0.4.1](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.4.0...auto-seek-v0.4.1) (2026-12-02)
 
 
