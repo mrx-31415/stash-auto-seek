@@ -1447,9 +1447,10 @@
     for (const type of ["play", "pause", "ended"]) view.video.addEventListener(type, playing);
     playing();
     view.timelineResize?.disconnect();
-    view.timelineResize = new ResizeObserver(() => alignTimeline(view));
+    view.timelineResize = new ResizeObserver(() => { alignTimeline(view); scrollIfClipped(host, panel); });
     view.timelineResize.observe(panel);
     alignTimeline(view);
+    scrollIfClipped(host, panel);
     emit(view, "panel");
     return panel;
   }
@@ -1503,6 +1504,15 @@
         console.error("Auto Seek extension:", error);
       }
     }
+  }
+
+  // Some themes (Refract, for one) lock the player column to the window's
+  // height and clip what's below it, so the panel would be cut off with no
+  // way to scroll to it. There the column scrolls on its own (see
+  // auto-seek.css).
+  function scrollIfClipped(host, panel) {
+    if (!host || host.classList.contains("auto-seek-scrolls") || !panel.isConnected) return;
+    if (panel.getBoundingClientRect().bottom > host.getBoundingClientRect().bottom + 1) host.classList.add("auto-seek-scrolls");
   }
 
   function alignTimeline(view) {

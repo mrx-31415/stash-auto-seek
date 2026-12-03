@@ -1285,3 +1285,12 @@
 @media (prefers-reduced-motion: reduce) {
   .auto-seek-tl-overview, .auto-seek-tl-bars { transition: none; }
 }
+
+/* A player column locked to the window's height (some themes, Refract for
+   one) cuts the panel off below the window, and the page can't scroll to
+   it. There the column scrolls on its own instead, as the page would.
+   auto-seek.js sets the class when the panel runs past the column. */
+.scene-player-container.auto-seek-scrolls.auto-seek-scrolls:has(> .auto-seek-timeline) {
+  overflow-y: auto !important;
+  scrollbar-width: thin;
+}
