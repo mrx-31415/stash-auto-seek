@@ -119,6 +119,43 @@ def test_the_top_act_strip_and_the_act_on_now(page, base_url, timeline, errors) 
     assert errors == []
 
 
+# What some themes (Refract, for one) do to the scene page: the row is one
+# window tall and clips, and the player column fills it.
+LOCKED_COLUMN = """
+.main.container-fluid > .row:has(> .scene-player-container) {
+  height: 400px !important; overflow: clip !important;
+}
+.scene-player-container { height: 100% !important; overflow: visible !important; }
+"""
+
+
+def test_a_column_locked_to_the_window_scrolls_to_the_lanes(
+    page, base_url, timeline, errors
+) -> None:
+    page.add_init_script(
+        "document.addEventListener('DOMContentLoaded', () => {"
+        f" const style = document.createElement('style'); style.textContent = {json.dumps(LOCKED_COLUMN)};"
+        " document.head.appendChild(style); });"
+    )
+    open_timeline(page, base_url, timeline)
+    column = page.locator(".scene-player-container")
+    expect(column).to_have_class(re.compile(r"\bauto-seek-scrolls\b"))
+    lane = page.locator(".auto-seek-tl-row[data-act='kissing'] .auto-seek-tl-lane")
+    column.evaluate("column => { column.scrollTop = column.scrollHeight; }")
+    lane_box, column_box = lane.bounding_box(), column.bounding_box()
+    assert lane_box["y"] + lane_box["height"] <= column_box["y"] + column_box["height"] + 1
+    assert errors == []
+
+
+def test_the_default_layout_leaves_the_column_alone(page, base_url, timeline, errors) -> None:
+    open_timeline(page, base_url, timeline)
+    expect(page.locator(".auto-seek-tl-row[data-act='kissing'] .auto-seek-tl-lane")).to_be_visible()
+    expect(page.locator(".scene-player-container")).not_to_have_class(
+        re.compile(r"\bauto-seek-scrolls\b")
+    )
+    assert errors == []
+
+
 def test_the_seek_bar_carries_the_top_act_strip(page, base_url, timeline, errors) -> None:
     open_timeline(page, base_url, timeline)
     holder = page.locator(".vjs-progress-holder")
