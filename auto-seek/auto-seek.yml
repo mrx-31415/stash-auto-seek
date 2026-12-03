@@ -41,7 +41,7 @@ settings:
     type: BOOLEAN
   largeModel:
     displayName: Use the large model (experimental)
-    description: The largest image model (SigLIP2 SO400M), which tells acts apart more reliably than the accurate model but takes about five times as long per frame (about 0.4 s of model time on two CPU threads, against 0.09 s) and is a 0.5 GB download. Overrides the accurate model while on. Changing it works the start points out again.
+    description: The largest image model (Meta's Perception Encoder, ViT-L/14), which tells acts apart more reliably than the accurate model but takes about four times as long per frame (about 0.35 s of model time on two CPU threads, against 0.09 s) and is a 400 MB download. Overrides the accurate model while on. Changing it works the start points out again.
     type: BOOLEAN
   manualAnalysis:
     displayName: Analyse only when I ask

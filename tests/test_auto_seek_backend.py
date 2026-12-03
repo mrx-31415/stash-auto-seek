@@ -889,7 +889,7 @@ def test_start_stage_and_model_settings(backend):
     assert backend.size_of({"largeModel": False}) == "fast"
     assert backend.MODELS["accurate"]["embedding"] == 1024 and "head" in backend.MODELS["accurate"]
     assert all("head" in model and model["embedding"] for model in backend.MODELS.values())
-    assert backend.MODELS["large"]["embedding"] == 1152 and "head" in backend.MODELS["large"]
+    assert backend.MODELS["large"]["embedding"] == 1024 and "head" in backend.MODELS["large"]
     # Every stage and size caches under its own id, so a change recomputes.
     ids = {backend.model_id(size, stage) for size in backend.MODELS for stage in backend.STAGES}
     assert len(ids) == len(backend.MODELS) * len(backend.STAGES)
