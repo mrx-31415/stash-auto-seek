@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.4.2...auto-seek-v0.5.0) (2026-12-05)
+
+
+### Features
+
+* a smaller, quicker large model (PE-Core ViT-L/14) ([#39](https://github.com/mrx-31415/stash-auto-seek/issues/39)) ([edca226](https://github.com/mrx-31415/stash-auto-seek/commit/edca226d092272c450d1b1befb1963be19ca27b8))
+
 ## [0.4.2](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.4.1...auto-seek-v0.4.2) (2026-12-03)
 
 
