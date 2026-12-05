@@ -27,8 +27,8 @@ PLUGIN_NAME = "Auto Seek"
 # Python and JavaScript only: it downloads its model and ONNX Runtime on first use.
 FILES = ("auto_seek.py", "ort_api.py", "auto-seek.js", "auto-seek.css", "auto-seek.yml")
 DESCRIPTION = (
-    "Skip the intro of every scene: finds where the action starts, on your server, "
-    "and jumps straight there."
+    "Skip to the part you want: finds where the action starts and jumps there, and "
+    "maps every act across the scene on a timeline under the player. Runs on your server."
 )
 
 PLUGIN_DIR = ROOT / PLUGIN_ID

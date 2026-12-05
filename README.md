@@ -1,16 +1,34 @@
-# Auto Seek
+<p align="center">
+  <img src="docs/assets/auto-seek.svg" alt="" width="96">
+</p>
+<h1 align="center">Auto Seek</h1>
+<p align="center"><strong>Stop scrubbing. Skip to the part you want.</strong></p>
 
-**Stop scrubbing. Skip to the part you want.** Auto Seek is a [Stash](https://github.com/stashapp/stash)
-plugin that finds where the action starts in each scene and jumps straight there: tap
-**Skip intro** on the player, or let it skip on its own. A small image model works it
-out on your Stash server in a few seconds when you open a scene, or ahead of time in
-the background if you like, and no frames leave your server. When it picks the wrong
-spot, a flag on the player fixes that scene for good. You choose what counts as the
-start, from kissing to sex positions, and a timeline under the player maps every act
-it sees across the scene, to jump to and zoom into.
+Auto Seek is a [Stash](https://github.com/stashapp/stash) plugin that reads each scene
+with a small image model on your Stash server and does two things with what it sees:
+
+- **Finds where the action starts** and takes you there: tap **Skip intro** on the
+  player, or let it skip on its own. You choose what counts as the start, from kissing
+  to sex positions, and when it picks the wrong spot, a flag on the player fixes that
+  scene for good.
+- **Maps every act across the scene** on a timeline under the player: one lane per
+  act, a tap to jump to any of them, and zoom down to single frames.
+
+It works in a few seconds when you open a scene, or ahead of time in the background if
+you like, and no frames leave your server.
 
 [See it in action](https://mrx-31415.github.io/stash-auto-seek/) ·
-[Guide](https://mrx-31415.github.io/stash-auto-seek/guide/)
+[Guide](https://mrx-31415.github.io/stash-auto-seek/guide/) · [Install](#install)
+
+<p align="center">
+  <img src="docs/assets/auto-seek-timeline.gif" alt="The Acts panel under Stash's player: hovering a lane shows that moment's frame, tapping an act's name steps through its stretches, Ctrl + scroll zooms in to per-frame bars, a ruler and a row of frames, and Fit shows the whole scene again" width="760">
+</p>
+<p align="center"><sub>The act timeline on a real 43-minute scene, pixelated: the lanes and scores are what the model saw in it.</sub></p>
+
+<p align="center">
+  <img src="docs/assets/auto-seek-demo.gif" alt="Stash's player with Auto Seek: while the intro plays, the strip under the player fills with the frames the server scored, the start is found, and Skip intro jumps there" width="480">
+</p>
+<p align="center"><sub>Finding the start and skipping there. Demo footage from <a href="https://peach.blender.org">Big Buck Bunny</a> (CC BY 3.0, © Blender Foundation).</sub></p>
 
 ## Install
 
