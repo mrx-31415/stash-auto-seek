@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.4.2...auto-seek-v0.5.0) (2026-12-07)
+
+
+### Features
+
+* a smaller, quicker large model (PE-Core ViT-L/14) ([#39](https://github.com/mrx-31415/stash-auto-seek/issues/39)) ([edca226](https://github.com/mrx-31415/stash-auto-seek/commit/edca226d092272c450d1b1befb1963be19ca27b8))
+
+
+### Bug Fixes
+
+* stop a terminal window opening on Windows when background work starts ([#44](https://github.com/mrx-31415/stash-auto-seek/issues/44)) ([2b7d92c](https://github.com/mrx-31415/stash-auto-seek/commit/2b7d92c532e6514bf9872fe7eb151375997f3f29))
+
 ## [0.4.2](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.4.1...auto-seek-v0.4.2) (2026-12-03)
 
 
