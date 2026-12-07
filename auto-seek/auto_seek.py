@@ -462,7 +462,9 @@ def ensure() -> dict:
         "close_fds": True,
     }
     if sys.platform == "win32":
-        options["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        # Not DETACHED_PROCESS: a venv's python.exe starts the real Python, which
+        # without a console to inherit opens a window of its own.
+        options["creationflags"] = 0x08000000 | 0x00000200  # NO_WINDOW | NEW_PROCESS_GROUP
     else:
         options["start_new_session"] = True
     subprocess.Popen(arguments, **options)
@@ -2000,7 +2002,9 @@ def start_worker(server: dict) -> None:
         "close_fds": True,
     }
     if sys.platform == "win32":
-        options["creationflags"] = 0x00000008 | 0x00000200  # DETACHED_PROCESS | NEW_PROCESS_GROUP
+        # Not DETACHED_PROCESS: a venv's python.exe starts the real Python, which
+        # without a console to inherit opens a window of its own.
+        options["creationflags"] = 0x08000000 | 0x00000200  # NO_WINDOW | NEW_PROCESS_GROUP
     else:
         options["start_new_session"] = True
     child = subprocess.Popen(
