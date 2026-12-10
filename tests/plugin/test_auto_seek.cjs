@@ -6,7 +6,7 @@ const source = fs.readFileSync(path.join(__dirname, "../../auto-seek/auto-seek.j
 const context = { Math, String, Number, parseFloat };
 vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf("  // ── pure helpers"), source.indexOf("  // ── end pure helpers")), context);
-const { formatTime, parseVtt, spriteCue, timelineRows, actStretches, actStops, nextStop, heatColor, lockSteps, chapters, actColour, spanText, hitRuns, zoomWindow, rulerSteps } = context;
+const { formatTime, parseVtt, spriteCue, timelineRows, actStretches, actStops, nextStop, heatColor, lockSteps, chapters, actColour, spanText, hitRuns, zoomWindow, rulerSteps, clearFirst, refinedAt } = context;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 // Times on the toasts and the pill: m:ss, with hours when needed.
@@ -63,6 +63,14 @@ assert.equal(spriteCue(cues, 5).x, 0);
   assert.deepEqual(plain(actStops(points, 5, 0.5, 0.8)), [5, 220]); // the start stands for its stretch
   assert.deepEqual(plain(actStops(points, 150, 0.5, 0.8)), [10, 150]); // just before the second stretch
   assert.deepEqual(plain(actStops(points)), [10, 220]);
+  assert.deepEqual(plain(actStops(points, 100, 0.5, 0.8)), [10, 220]); // a spike 100 s before any stretch isn't a stop
+  // The start the lane shows: kept near a block, else the next block's start.
+  assert.equal(clearFirst(points, 5), 5);
+  assert.equal(clearFirst(points, 150), 150);
+  assert.equal(clearFirst(points, 100), 200);
+  assert.equal(clearFirst(points, 245), 10); // after every block: the first one
+  assert.equal(clearFirst(points.map(([t]) => [t, 0.1]), 100), 100); // no block: the search's start
+  assert.equal(clearFirst(points, 100, 0.8, 0.5, 10, Infinity, [["kissing", 200, 196.25]], "kissing"), 196.25); // narrowed
   assert.deepEqual(plain(actStops([[0, 0.6], [10, 0.7], [20, 0.1], [30, 0.1]], null, 0.5, 0.8)), [10]); // unsure: likely stretches
   assert.deepEqual(plain(actStops([], 12)), [12]);
   assert.deepEqual(plain(actStops([])), []);
@@ -139,3 +147,10 @@ assert.deepEqual(plain(zoomWindow(10, 20, 40, 60)), [0, 40]); // a scene shorter
 assert.deepEqual(plain(rulerSteps(1800, 700)), [300, 120]);
 assert.deepEqual(plain(rulerSteps(120, 700)), [10, 5]);
 assert.deepEqual(plain(rulerSteps(100000, 300)), [3600, 1800]);
+
+// A start the model narrowed replaces the grid's, for that act only.
+{
+  const refined = [["cowgirl", 50, 43.75], ["facial", 260, 257.5], ["kissing", 150, 145]];
+  assert.equal(refinedAt(refined, "cowgirl", 50), 43.75);
+  assert.equal(refinedAt(refined, "missionary", 50), 50);
+}

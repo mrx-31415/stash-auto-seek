@@ -54,6 +54,16 @@ import ort_api
 PLUGIN_ID = "auto-seek"
 PLUGIN_DIR = os.path.realpath(sys.argv[1] if len(sys.argv) > 1 else os.path.dirname(__file__))
 DATA_DIR = os.path.join(PLUGIN_DIR, "data")
+
+
+def plugin_version() -> str:
+    """The installed version, from the plugin's own .yml ('' if unreadable)."""
+    with contextlib.suppress(OSError):
+        with open(os.path.join(PLUGIN_DIR, "auto-seek.yml"), encoding="utf-8") as file:
+            for line in file:
+                if line.startswith("version:"):
+                    return line.split(":", 1)[1].split("#", 1)[0].strip()
+    return ""
 FILES_DIR = os.path.join(DATA_DIR, "files")
 STATE_PATH = os.path.join(DATA_DIR, "download.json")
 LOCK_PATH = os.path.join(DATA_DIR, "download.lock")
@@ -84,20 +94,21 @@ MODELS = {
             "size": 2157796,
         },
     },
-    # v4: Meta's Perception Encoder (PE-Core-B/16) in place of CLIP B/16, the
-    # same tuning: tells acts apart clearly better on hand-checked frames (AUC
-    # .820 against .780), about 1.3 times the time per frame.
+    # v5: Meta's Perception Encoder (PE-Core-B/16), the same tuning, retrained
+    # on cleaned labels: a mouth on him is a blowjob whatever the hands do, and
+    # finish means cum is visible (not the build-up). Fewer handjob calls during
+    # blowjobs and fewer early finishes; as many starts found.
     "accurate": {
-        "path": "models/auto-seek-acts-pecb16-v1.onnx",
-        "url": HF + "auto-seek-acts-pecb16-v1.onnx",
-        "sha256": "981bcfa53c95610ec74df799cc6e773e0eb73e70a5630d7cfb3240b1dbe62c7d",
-        "size": 147503076,
-        "id": "acts-pecb16-v1",
+        "path": "models/auto-seek-acts-pecb16-v2.onnx",
+        "url": HF + "auto-seek-acts-pecb16-v2.onnx",
+        "sha256": "e44f5f258275de072ecce09d0d2b59569bbe6fa173b9c1f107c5d4505e706cb7",
+        "size": 147503082,
+        "id": "acts-pecb16-v2",
         "embedding": 1024,
         "head": {
-            "path": "models/auto-seek-acts-pecb16-v1-head.onnx",
-            "url": HF + "auto-seek-acts-pecb16-v1-head.onnx",
-            "sha256": "9961802688aa57f66a96a1cb4d4182403ba48f93f37fa9d4f0b62cac91f0ce50",
+            "path": "models/auto-seek-acts-pecb16-v2-head.onnx",
+            "url": HF + "auto-seek-acts-pecb16-v2-head.onnx",
+            "sha256": "ed5535d31e96c908555308ae22e9b874accc639482c6aa9e4772a6eb5afd8114",
             "size": 4254948,
         },
     },
@@ -425,6 +436,7 @@ def status() -> dict:
         "total": total,
         "error": None if downloading or not missing else state.get("error"),
         "files": {entry["path"]: entry["sha256"][:12] for entry in FILES},
+        "dev": "+dev" in plugin_version(),  # a development install: the player offers Re-analyse
     }
 
 
@@ -748,6 +760,62 @@ def cache() -> sqlite3.Connection:
                 PRIMARY KEY (scene_id, t, act)
             );
             PRAGMA user_version = 5;
+            """
+        )
+    if version < 6:
+        # Block starts narrowed with the model (op "refine"): kept apart from
+        # the timeline's frames, so a frame scored for one act's start moves
+        # only that start and never starts or joins another act's block.
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS refined_start (
+                scene_id TEXT NOT NULL,
+                model TEXT NOT NULL,
+                act TEXT NOT NULL,
+                grid_s REAL NOT NULL,
+                start_s REAL NOT NULL,
+                PRIMARY KEY (scene_id, model, act, grid_s)
+            );
+            PRAGMA user_version = 6;
+            """
+        )
+    if version < 7:
+        # What Auto Seek added to each scene (markers, scene tags), so Undo
+        # and the Remove task can take exactly that back, and a scene gets
+        # its markers once: ones the viewer deleted don't come back. And
+        # scenes a page asked to mark (the Scenes page selection), worked
+        # through by the background worker after their scan.
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS marker_run (
+                scene_id TEXT PRIMARY KEY,
+                markers TEXT NOT NULL DEFAULT '[]',
+                tags TEXT NOT NULL DEFAULT '[]',
+                markers_at TEXT,
+                tags_at TEXT,
+                undone_at TEXT
+            );
+            CREATE TABLE IF NOT EXISTS marker_queue (
+                scene_id TEXT PRIMARY KEY,
+                markers INTEGER NOT NULL,
+                tags INTEGER NOT NULL,
+                added_at TEXT NOT NULL,
+                state TEXT NOT NULL DEFAULT 'queued',
+                result TEXT
+            );
+            PRAGMA user_version = 7;
+            """
+        )
+    if version < 8:
+        # Which model and marker rules made a scene's markers (made_by), the
+        # markers the viewer took back or deleted (rejected: [act, seconds]),
+        # and queue entries that replace older markers (refresh).
+        connection.executescript(
+            """
+            ALTER TABLE marker_run ADD COLUMN made_by TEXT;
+            ALTER TABLE marker_run ADD COLUMN rejected TEXT NOT NULL DEFAULT '[]';
+            ALTER TABLE marker_queue ADD COLUMN refresh INTEGER NOT NULL DEFAULT 0;
+            PRAGMA user_version = 8;
             """
         )
     return connection
@@ -1689,6 +1757,921 @@ def scan_timeline(scene_id: str, server: dict, yields: bool = False) -> dict:
     return load_timeline(scene_id) or {}
 
 
+REFINE_ROUNDS = 2  # 10 s narrowed to 2.5 s: about 1 s off on densely rescanned scenes
+REFINE_MAX = 80  # starts per call
+
+
+def refine_starts(args: dict, server: dict) -> dict:
+    """Narrow the starts of a scanned timeline's blocks with the model's own
+    scores. The page sends each as [act, lo, hi]: the last grid frame below
+    the line and the first one past it. Each round scores the middle frame
+    of every start at once and keeps the half the act begins in. The starts
+    are kept (refined_start) and returned as [act, hi, start]; the timeline
+    lists them from then on."""
+    return {"starts": narrow_starts(str(int(args["scene_id"])), args.get("spans") or [], server)}
+
+
+def narrow_starts(scene_id: str, items: list, server: dict) -> list:
+    """refine_starts' work: [act, lo, hi] spans in, [act, hi, start] out."""
+    data = stash_query(server, SCENE_QUERY, {"id": scene_id})
+    files = (data.get("findScene") or {}).get("files") or []
+    if not files or not files[0].get("duration"):
+        raise ValueError("This scene has no video file")
+    path, duration = files[0]["path"], float(files[0]["duration"])
+    config = data["configuration"]
+    settings = plugin_settings(config)
+    size, _, _ = current_choice(settings)
+    model = timeline_id(size, timeline_spacing(settings))
+    row = load_timeline(scene_id)
+    if not row or row["model"] != model or row["state"] != 1:
+        return []
+    spans = []
+    for item in items[:REFINE_MAX]:
+        try:
+            act, lo, hi = str(item[0]), float(item[1]), float(item[2])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if act in SHOWN_ACTS and act not in DROPPED and 0 <= lo < hi <= duration:
+            spans.append([act, lo, hi, hi])
+    if not spans:
+        return []
+    session = scorer(threads_setting(settings), settings.get("disableDownload") is not True)
+    ffmpeg = find_ffmpeg((config.get("general") or {}).get("ffmpegPath") or "", server)
+    frames = Frames(session, ffmpeg, path, duration)
+    for _ in range(REFINE_ROUNDS):
+        middles = [round((lo + hi) / 2, 2) for _, lo, hi, _ in spans]
+        frames.score(middles)
+        for span, t in zip(spans, middles, strict=True):
+            scores = frames.acts.get(t)
+            if scores is None:
+                span[1] = t  # blank: can't tell; look later
+            else:
+                span[2 if act_score(span[0], scores) >= TIMELINE["threshold"] else 1] = t
+    starts = [[act, grid, start] for act, _, start, grid in spans]
+    with contextlib.closing(cache()) as connection, connection:
+        connection.executemany(
+            "INSERT OR REPLACE INTO refined_start (scene_id, model, act, grid_s, start_s) "
+            "VALUES (?, ?, ?, ?, ?)",
+            [(scene_id, model, act, grid, start) for act, grid, start in starts],
+        )
+    return starts
+
+
+def refined_starts(scene_id: str, model: str) -> list:
+    """The starts op "refine" narrowed for this timeline: [act, grid_s, start_s]."""
+    if not os.path.isfile(CACHE_PATH):
+        return []
+    with contextlib.closing(cache()) as connection:
+        rows = connection.execute(
+            "SELECT act, grid_s, start_s FROM refined_start WHERE scene_id = ? AND model = ?",
+            (scene_id, model),
+        ).fetchall()
+    return [list(row) for row in rows if row[0] not in DROPPED]
+
+
+# ── markers and scene tags ────────────────────────────────────────────────
+#
+# From a scanned timeline: a marker where each act clearly starts (one sex
+# position at a time; every other act's blocks of at least 30 s), and a scene
+# tag for each act with one. The review panel (op "markers"), the setting to
+# add them after each scan, the Scenes page selection (op "bulk_markers") and
+# the tasks all propose and save them here, so they always agree.
+
+AUTO_TAG = "Auto Seek"  # on every marker Auto Seek adds
+AUTO_FIELD = "auto_seek_tags"  # the scene custom field naming the scene tags it added
+MARK_POSITIONS = ("cowgirl", "missionary", "doggy style", "prone bone", "side/spoon", "ballerina",
+                  "stand & carry", "pile driving")  # fmt: skip
+FINISH = ("facial", "in mouth", "on body", "creampie")
+# The four finishes look alike in the seconds around a cum shot, so the model
+# often scores several at once. The timeline and markers show one act for
+# them, scored as the most likely finish; the likeliest kind goes on its
+# markers as a second tag.
+CUMSHOT = "cumshot"
+FINISH_COLS = tuple(ACTS.index(a) for a in FINISH)
+SHOWN_ACTS = tuple(a for a in ACTS if a not in FINISH) + (CUMSHOT,)
+
+
+def act_score(act: str, scores: list) -> float:
+    """An act's score on one frame (percent per ACTS), the cum shot's being
+    its likeliest finish."""
+    return max(scores[j] for j in FINISH_COLS) if act == CUMSHOT else scores[ACTS.index(act)]
+
+
+def shown_scores(scores: list | None) -> list | None:
+    """A frame's scores per ACTS as the timeline shows them (SHOWN_ACTS)."""
+    if scores is None:
+        return None
+    return [v for j, v in enumerate(scores) if j not in FINISH_COLS] + [act_score(CUMSHOT, scores)]
+
+
+def shown_firsts(firsts: dict) -> dict:
+    """Each act's first hit as the timeline shows them: the cum shot's is
+    its earliest finish's."""
+    out = {act: t for act, t in firsts.items() if act not in FINISH}
+    finishes = [t for act, t in firsts.items() if act in FINISH and t is not None]
+    if finishes:
+        out[CUMSHOT] = min(finishes)
+    return out
+
+
+def finish_kind(rows: list, a: float, b: float) -> str:
+    """The finish a cum shot block from `a` to `b` most likely is."""
+    inside = [s for t, s in rows if a <= t < b] or [s for _, s in rows]
+    return max(FINISH, key=lambda act: sum(s[ACTS.index(act)] for s in inside))
+
+# A finish block is not doubted for its length: on 45 held-out scenes with a block
+# over 45 s, the human finish marker sat at the block's start (median), not at its
+# end (cum stays in view for a minute). Doubted instead: a finish mid-scene when the
+# tail has one too (MID_FINISH).
+FINISH_TAIL = 0.25  # no finish found the usual way: look for a short one in this last share of the scene
+FINISH_LOW = 0.5  # ...at this score (finishes are short, so the .8 / 30 s rules miss more than half)
+FINISH_LEAD_S = 10  # the model calls a finish once cum shows; its marker starts this much earlier, on the lead-up
+SWITCH_COST = 12  # changing position costs as much as a few weak frames
+DENSE = 0.6  # share of a block's grid frames that must show the act (acts other than positions)
+NEAR_S = 30  # a marker of the same tag this close already marks the act
+LABELS = {"oral on him": "Blowjob", "oral on her": "Eating pussy", "side/spoon": "Spooning",
+          "pile driving": "Pile driver", "in mouth": "Cum in mouth", "on body": "Cum on body", CUMSHOT: "Cumshot"}  # fmt: skip
+# The Stash tag an act's markers and scene tag use: the first of these names
+# that a tag has as its name or an alias (any case), else the first, made as
+# a new tag. StashDB's names where the label isn't one.
+STASH_TAGS = {
+    "striptease / tease": ["Striptease"],
+    "massage / oil": ["Massage", "Oil"],
+    "breast worship": ["Tit Worship", "Breast Worship"],
+    "foot play": ["Foot Fetish", "Foot Play"],
+    "masturbation / toys": ["Masturbation"],
+    "oral on her": ["Pussy Licking", "Cunnilingus"],
+    "fingering": ["Pussy Fingering", "Fingering"],
+    "side/spoon": ["Side Fuck", "Spooning"],
+    "ballerina": ["Ballerina Position", "Ballerina"],
+    "stand & carry": ["Stand and Carry"],
+    "pile driving": ["Pile Driving", "Piledriver"],
+    "on body": ["Cum on Body", "Cumshot"],
+    CUMSHOT: ["Cumshot", "Cum Shot", "Cum"],
+}
+
+
+def act_label(act: str) -> str:
+    return LABELS.get(act) or act[:1].upper() + act[1:]
+
+
+def tag_names(act: str) -> list[str]:
+    return STASH_TAGS.get(act) or [act_label(act)]
+
+
+def match_tag(tags: list[dict], names: list[str]) -> dict | None:
+    for name in (n.strip().lower() for n in names):
+        for tag in tags:
+            if tag["name"].strip().lower() == name:
+                return tag
+        for tag in tags:
+            if any(alias.strip().lower() == name for alias in tag.get("aliases") or []):
+                return tag
+    return None
+
+
+def act_stretches(points: list, duration: float, enter: float, stay: float = 0.5, spacing: float = 10) -> list:
+    """Where an act clearly is (the plugin page's actStretches): from a frame
+    at `enter`, held while frames stay at `stay`; blocks less than a minute
+    apart join; blocks under 30 s go (both less in a short scene)."""
+    bridge, least = min(60, duration / 10), min(30, duration / 20)
+    found: list[list[float]] = []
+    held = None
+    for t, score in points:
+        if held is not None and score >= stay and t <= held[1] + spacing / 2:
+            held[1] = t + spacing
+            continue
+        held = None
+        if score < enter:
+            continue
+        if found and t - found[-1][1] <= bridge:
+            held = found[-1]
+            held[1] = t + spacing
+        else:
+            held = [t, t + spacing]
+            found.append(held)
+    return [(a, b) for a, b in found if b - a >= least]
+
+
+def position_stretches(rows: list, spacing: float, sure: float = 0.8) -> list:
+    """One position at a time (or none): the most likely path through the
+    grid frames, where each frame scores each position by the model's
+    chance of it and changing costs SWITCH_COST. A stretch counts once one
+    of its frames is `sure`."""
+    cols = [ACTS.index(p) for p in MARK_POSITIONS]
+    grid = [r for r in rows if abs(r[0] / spacing - round(r[0] / spacing)) < 1e-6]
+    if len(grid) * 2 < len(rows):
+        grid = list(rows)
+    if not grid:
+        return []
+    prob = [[min(1 - 1e-4, max(1e-4, a[j] / 100)) for j in cols] for _, a in grid]
+    emit = []
+    for p in prob:
+        none = sum(math.log(1 - q) for q in p)
+        emit.append([none] + [none + math.log(q) - math.log(1 - q) for q in p])
+    k_all = range(len(cols) + 1)
+    best = emit[0][:]
+    back = [[0] * len(k_all)]
+    for e in emit[1:]:
+        top = max(k_all, key=lambda k: best[k])
+        moved = best[top] - SWITCH_COST
+        back.append([k if best[k] >= moved else top for k in k_all])
+        best = [max(best[k], moved) + e[k] for k in k_all]
+    state = max(k_all, key=lambda k: best[k])
+    path = [0] * len(grid)
+    for i in range(len(grid) - 1, -1, -1):
+        path[i] = state
+        state = back[i][state]
+    out, i = [], 0
+    while i < len(grid):
+        j = i
+        while j + 1 < len(grid) and path[j + 1] == path[i]:
+            j += 1
+        k = path[i]
+        if k and max(p[k - 1] for p in prob[i : j + 1]) >= sure:
+            out.append((MARK_POSITIONS[k - 1], grid[i][0], grid[j][0] + spacing))
+        i = j + 1
+    return out
+
+
+def act_blocks(rows: list, duration: float, spacing: float, threshold: float) -> list:
+    """Where each act is, for markers and the timeline alike: (act, from, to)
+    blocks, and (act, from, to, True) for a finish only the fallback found."""
+    least = min(30, duration / 20)
+    found = [s for s in position_stretches(rows, spacing) if s[2] - s[1] >= least]
+    for j, act in enumerate(SHOWN_ACTS):
+        if j == 0 or act in MARK_POSITIONS or act in DROPPED:
+            continue
+        points = [(t, act_score(act, a) / 100) for t, a in rows]
+        for a, b in act_stretches(points, duration, threshold, 0.5, spacing):
+            # Bridged spikes aren't a block: most of its grid frames must show the act.
+            inside = [s for t, s in points if a <= t < b and abs(t / spacing - round(t / spacing)) < 1e-6]
+            if not inside or sum(s >= 0.5 for s in inside) >= DENSE * len(inside):
+                found.append((act, a, b))
+    # No finish, or only ones that end before the scene's last quarter (mid-scene
+    # ones the user often said no to): look from the end too.
+    if all(b < (1 - FINISH_TAIL) * duration for act, a, b, *_ in found if act == CUMSHOT):
+        found += [(act, a, b, True) for act, a, b in finish_fallback(rows, duration, spacing)]
+    return found
+
+
+def propose_markers(frames: list, duration: float, spacing: float, refined: dict, threshold: float) -> list:
+    """The markers for a timeline's frames ([t, percents or None]). Each
+    starts at its block's first sure frame (`grid`; a position stretch can
+    begin on a weak frame where the path switched), or where the model
+    narrowed that down to (`refined`, by (act, grid)); `lo` is the frame
+    below the line just before, for narrowing."""
+    rows = sorted((float(t), a) for t, a in frames if a is not None)
+    found = act_blocks(rows, duration, spacing, threshold)
+    markers = []
+    for act, a, b, *fallback in found:
+        b = min(b, duration)
+        sure = [t for t, s in rows if a <= t < b and act_score(act, s) / 100 >= threshold]
+        grid = sure[0] if sure else a
+        before = [t for t, s in rows if t < grid and act_score(act, s) / 100 < threshold]
+        lo = before[-1] if before and before[-1] >= grid - spacing - 0.01 and not fallback else None
+        start = refined.get((act, round(grid, 2)), grid)
+        marker = {"act": act, "from": start, "to": b, "grid": grid, "lo": lo, "doubt": False}
+        if act == CUMSHOT:
+            marker.update({"from": max(0.0, start - FINISH_LEAD_S), "kind": finish_kind(rows, a, b)})
+        markers.append(marker)
+    # A finish mid-scene with another near the end: the late one is the likelier
+    # (hold set: wrong finishes 10 -> 8, the user's scenes 6 -> 1), so the early
+    # one waits for a tick in Add markers.
+    tail = (1 - FINISH_TAIL) * duration
+    if any(m["act"] == CUMSHOT and m["to"] >= tail for m in markers):
+        for m in markers:
+            if m["act"] == CUMSHOT and m["to"] < tail:
+                m["doubt"] = True
+    markers.sort(key=lambda m: (m["from"], m["to"]))
+    return markers
+
+
+def finish_fallback(rows: list, duration: float, spacing: float) -> list:
+    """A finish the usual rules missed: from the end of the scene back, the
+    last grid frame in its final FINISH_TAIL where a finish act scores at
+    least FINISH_LOW, and the run of such frames it ends. Checked by hand:
+    16 of 16 such picks showed cum in scenes with no finish marker."""
+    cols = [ACTS.index(a) for a in FINISH]
+    grid = [(t, a) for t, a in rows if abs(t / spacing - round(t / spacing)) < 1e-6] or list(rows)
+    score = [max(a[j] for j in cols) / 100 for _, a in grid]
+    tail = (1 - FINISH_TAIL) * duration
+    last = next((i for i in range(len(grid) - 1, -1, -1) if grid[i][0] >= tail and score[i] >= FINISH_LOW), None)
+    if last is None:
+        return []
+    first = last
+    while first > 0 and score[first - 1] >= FINISH_LOW:
+        first -= 1
+    return [(CUMSHOT, grid[first][0], min(duration, grid[last][0] + spacing))]
+
+
+def marker_plan(scene_id: str, server: dict, settings: dict, narrow: bool = True) -> dict | None:
+    """The proposed markers for a scanned scene (None if it isn't scanned
+    with the current model), their starts narrowed first unless `narrow`
+    is off."""
+    row = load_timeline(scene_id)
+    spacing = timeline_spacing(settings)
+    model = timeline_id(size_of(settings), spacing)
+    if not timeline_on(settings) or not row or row["model"] != model or row["state"] != 1:
+        return None
+    dropped = [ACTS.index(act) for act in DROPPED]
+    frames = [[t, a if a is None else [0 if j in dropped else v for j, v in enumerate(a)]] for t, a in row["frames"]]
+
+    def plan() -> list:
+        refined = {(act, round(grid, 2)): start for act, grid, start in refined_starts(scene_id, model)}
+        markers = propose_markers(frames, row["duration"], spacing, refined, TIMELINE["threshold"])
+        spans = [[m["act"], m["lo"], m["grid"]] for m in markers
+                 if m["lo"] is not None and m["grid"] - m["lo"] > 1 and (m["act"], round(m["grid"], 2)) not in refined]  # fmt: skip
+        return markers, spans
+
+    markers, spans = plan()
+    if narrow and spans:
+        try:
+            for i in range(0, len(spans), REFINE_MAX):
+                narrow_starts(scene_id, spans[i : i + REFINE_MAX], server)
+            markers, _ = plan()
+        except FilesMissing:
+            raise
+        except Exception:  # the grid's starts, then
+            pass
+    return {"duration": row["duration"], "markers": markers, "narrowed": len(spans) if narrow else 0}
+
+
+CONTEXT_QUERY = """
+query AutoSeekMarkContext($id: ID!) {
+  findScene(id: $id) { id tags { id name } scene_markers { id seconds primary_tag { id } tags { id } } %s }
+  findTags(filter: { per_page: -1 }) { tags { id name aliases } }
+}
+"""
+
+
+def mark_context(scene_id: str, server: dict) -> dict:
+    """The scene's tags, markers and custom fields, and every tag. A Stash
+    without custom fields on scenes (before 0.28) leaves them out."""
+    try:
+        data = stash_query(server, CONTEXT_QUERY % "custom_fields", {"id": scene_id})
+    except ValueError as error:
+        if "custom_fields" not in str(error):
+            raise
+        data = stash_query(server, CONTEXT_QUERY % "", {"id": scene_id})
+    if not data.get("findScene"):
+        raise ValueError("No such scene")
+    return data
+
+
+def tag_for(tags: list[dict], act: str) -> dict:
+    found = match_tag(tags, tag_names(act))
+    return {"id": found["id"], "name": found["name"]} if found else {"id": None, "name": tag_names(act)[0]}
+
+
+def scene_proposal(scene_id: str, server: dict, settings: dict, narrow: bool = True) -> dict | None:
+    """The review panel's list: each marker with its Stash tag, whether the
+    act is marked already (`there`), by Auto Seek (`added`: that marker's
+    id), or likely build-up (`doubt`); each act's scene tag with how long
+    the act's markers last (`cover`) and whether the scene has it (`has`)."""
+    plan = marker_plan(scene_id, server, settings, narrow)
+    if plan is None:
+        return None
+    context = mark_context(scene_id, server)
+    scene, tags = context["findScene"], context["findTags"]["tags"]
+    auto = match_tag(tags, [AUTO_TAG])
+    markers = []
+    for m in plan["markers"]:
+        tag = tag_for(tags, m["act"])
+        # A cum shot is marked already by a marker for it or for any one finish.
+        same = {t["id"] for t in [tag] + ([tag_for(tags, a) for a in FINISH] if m["act"] == CUMSHOT else []) if t["id"]}
+        near = [old for old in scene["scene_markers"]
+                if old["primary_tag"]["id"] in same and abs(old["seconds"] - m["from"]) <= NEAR_S]  # fmt: skip
+        added = next((old["id"] for old in near if auto and any(t["id"] == auto["id"] for t in old["tags"])), None)
+        kind = tag_for(tags, m["kind"]) if m.get("kind") else None
+        markers.append({**m, "was": m["grid"], "tag": tag, "kind_tag": kind if kind and kind["name"] != tag["name"] else None,
+                        "there": bool(near) and not added, "added": added})  # fmt: skip
+    have = {t["id"] for t in scene["tags"]}
+    cover: dict[str, float] = {}
+    for m in plan["markers"]:
+        for act in [m["act"]] + ([m["kind"]] if m.get("kind") else []):
+            cover[act] = cover.get(act, 0) + m["to"] - m["from"]
+    scene_tags, names = [], set()
+    for act in cover:
+        tag = tag_for(tags, act)
+        if tag["name"] in names:
+            continue
+        names.add(tag["name"])
+        scene_tags.append({"act": act, "tag": tag, "cover": cover[act], "has": bool(tag["id"] and tag["id"] in have)})
+    return {"duration": plan["duration"], "narrowed": plan["narrowed"], "markers": markers, "tags": scene_tags,
+            "scene_tags": [t["name"] for t in scene["tags"]], "run": marker_run(scene_id)}  # fmt: skip
+
+
+MARK_RULES = "m4"  # m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one  # bump when the marker rules change, so Refresh replaces older markers
+
+
+def made_by(settings: dict) -> str:
+    """The model, scan and marker rules a scene's markers come from now."""
+    return f"{timeline_id(size_of(settings), timeline_spacing(settings))}/{MARK_RULES}"
+
+
+def default_picks(proposal: dict) -> tuple[list, list]:
+    """What the review panel ticks at first, and what an unreviewed run adds."""
+    markers = [m for m in proposal["markers"] if not (m["there"] or m["added"] or m["doubt"])]
+    tags = [t for t in proposal["tags"] if not t["has"]]
+    return markers, tags
+
+
+def marker_run(scene_id: str) -> dict | None:
+    if not os.path.isfile(CACHE_PATH):
+        return None
+    with contextlib.closing(cache()) as connection:
+        row = connection.execute(
+            "SELECT markers, tags, markers_at, tags_at, undone_at, made_by, rejected FROM marker_run WHERE scene_id = ?",
+            (scene_id,),
+        ).fetchone()
+    if row is None:
+        return None
+    return {"markers": json.loads(row[0]), "tags": json.loads(row[1]), "markers_at": row[2], "tags_at": row[3],
+            "undone_at": row[4], "made_by": row[5], "rejected": json.loads(row[6] or "[]")}  # fmt: skip
+
+
+def empty_run() -> dict:
+    return {"markers": [], "tags": [], "markers_at": None, "tags_at": None, "undone_at": None, "made_by": None, "rejected": []}
+
+
+def save_run(scene_id: str, run: dict) -> None:
+    with contextlib.closing(cache()) as connection, connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO marker_run (scene_id, markers, tags, markers_at, tags_at, undone_at, made_by, rejected) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (scene_id, json.dumps(run["markers"]), json.dumps(run["tags"]), run["markers_at"], run["tags_at"],
+             run["undone_at"], run["made_by"], json.dumps(run["rejected"])),
+        )  # fmt: skip
+
+
+def record_run(scene_id: str, markers: list, tags: list, did_markers: bool, did_tags: bool, by: str | None = None) -> dict:
+    """Add to a scene's record. Markers are [id, act, seconds, end, primary
+    tag id] (older records stop at seconds)."""
+    run = marker_run(scene_id) or empty_run()
+    run["markers"] += markers
+    run["tags"] += [t for t in tags if t not in run["tags"]]
+    if did_markers:
+        run["markers_at"] = run["markers_at"] or now()
+    if did_tags:
+        run["tags_at"] = run["tags_at"] or now()
+    if (did_markers or did_tags) and by:
+        run["made_by"] = by
+    save_run(scene_id, run)
+    return run
+
+
+MARKS_QUERY = """
+query AutoSeekMarkCheck($id: ID!) {
+  findScene(id: $id) { scene_markers { id seconds %s title primary_tag { id } tags { id } } }
+  findTags(filter: { q: "Auto Seek", per_page: -1 }) { tags { id name aliases } }
+}
+"""
+
+
+def same_tags(ids: list, rec: list, auto: str) -> bool:
+    """Whether a marker still has the tags Auto Seek gave it: those recorded
+    (rec[5]), or for a record from before they were, the Auto Seek tag and,
+    on a cum shot, one more (its kind)."""
+    if len(rec) > 5:
+        return sorted(ids) == sorted(rec[5])
+    return auto in ids and len(ids) <= (2 if rec[1] == CUMSHOT else 1)
+
+
+def check_marks(scene_id: str, server: dict, run: dict) -> tuple[list, list, list, str | None]:
+    """Sort a scene's recorded markers by what the viewer did to them since:
+    untouched, edited (moved, retimed, renamed, retagged; with the marker as
+    Stash has it) or missing (deleted in Stash). Edited markers are the
+    viewer's now. Also returns the Auto Seek tag's id."""
+    try:
+        data = stash_query(server, MARKS_QUERY % "end_seconds", {"id": scene_id})
+    except ValueError as error:
+        if "end_seconds" not in str(error):
+            raise
+        data = stash_query(server, MARKS_QUERY % "", {"id": scene_id})
+    live = {m["id"]: m for m in (data.get("findScene") or {}).get("scene_markers") or []}
+    auto = match_tag(data["findTags"]["tags"], [AUTO_TAG])
+    untouched, edited, missing = [], [], []
+    for rec in run["markers"]:
+        m = live.get(rec[0])
+        if m is None:
+            missing.append(rec)
+            continue
+        same = (abs(float(m["seconds"]) - rec[2]) < 0.01 and not (m.get("title") or "")
+                and auto is not None and same_tags([t["id"] for t in m.get("tags") or []], rec, auto["id"])
+                and (len(rec) < 4 or rec[3] is None or m.get("end_seconds") is None or abs(float(m["end_seconds"]) - rec[3]) < 0.01)
+                and (len(rec) < 5 or m["primary_tag"]["id"] == rec[4]))  # fmt: skip
+        (untouched if same else edited).append(rec if same else (rec, m))
+    return untouched, edited, missing, auto and auto["id"]
+
+
+def release_edited(server: dict, edited: list, auto: str | None) -> None:
+    """Edited markers become the viewer's own: they lose the Auto Seek tag
+    (so they count as hand-placed) and leave the record."""
+    for _, m in edited:
+        tags = [t["id"] for t in m.get("tags") or []]
+        if auto in tags:
+            with contextlib.suppress(ValueError):
+                stash_query(server, "mutation AutoSeekKeep($input: SceneMarkerUpdateInput!) { sceneMarkerUpdate(input: $input) { id } }",
+                            {"input": {"id": m["id"], "tag_ids": [t for t in tags if t != auto]}})  # fmt: skip
+
+
+def drop_markers(server: dict, recs: list) -> None:
+    for rec in recs:
+        with contextlib.suppress(ValueError):  # deleted in Stash already
+            stash_query(server, "mutation AutoSeekUnmark($id: ID!) { sceneMarkerDestroy(id: $id) }", {"id": rec[0]})
+
+
+def drop_tags(scene_id: str, server: dict, tags: list) -> None:
+    """Take scene tags ([id, name]) off a scene and out of its auto_seek_tags."""
+    if not tags:
+        return
+    stash_query(server, "mutation AutoSeekTags($input: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $input) { id } }",
+                {"input": {"ids": [scene_id], "tag_ids": {"mode": "REMOVE", "ids": [t[0] for t in tags]}}})  # fmt: skip
+    with contextlib.suppress(ValueError):
+        field = (stash_query(server, "query AutoSeekField($id: ID!) { findScene(id: $id) { custom_fields } }",
+                             {"id": scene_id})["findScene"] or {}).get("custom_fields") or {}  # fmt: skip
+        names = [n.strip() for n in str(field.get(AUTO_FIELD) or "").split(",") if n.strip() and n.strip() not in {t[1] for t in tags}]
+        update = {"partial": {AUTO_FIELD: ", ".join(names)}} if names else {"remove": [AUTO_FIELD]}
+        stash_query(server, "mutation AutoSeekField($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id } }",
+                    {"input": {"id": scene_id, "custom_fields": update}})  # fmt: skip
+
+
+MARKER_CREATE = "mutation AutoSeekMarker($input: SceneMarkerCreateInput!) { sceneMarkerCreate(input: $input) { id } }"
+
+
+def add_marks(scene_id: str, server: dict, markers: list, acts: list, did_markers: bool = True, did_tags: bool = True,
+              by: str | None = None) -> dict:  # fmt: skip
+    """Save markers ({act, from, to}) and scene tags (acts) on a scene, with
+    any tag they need, and keep what was added (marker_run). Markers carry
+    the Auto Seek tag; scene tags are named in the scene's auto_seek_tags."""
+    context = mark_context(scene_id, server)
+    scene, tags = context["findScene"], context["findTags"]["tags"]
+    made: dict[str, str] = {}
+
+    def tag_id(name: str) -> str:
+        found = match_tag(tags, [name])
+        if found:
+            return found["id"]
+        if name not in made:
+            made[name] = stash_query(server, "mutation AutoSeekTag($name: String!) { tagCreate(input: { name: $name }) { id } }",
+                                     {"name": name})["tagCreate"]["id"]  # fmt: skip
+        return made[name]
+
+    added: list = []
+    if markers:
+        auto = tag_id(AUTO_TAG)
+        ends = True
+        for m in markers:
+            primary = tag_id(tag_for(tags, m["act"])["name"])
+            extra = [tag_id(tag_for(tags, m["kind"])["name"])] if m.get("kind") in FINISH else []
+            entry = {"scene_id": scene_id, "title": "", "seconds": float(m["from"]), "primary_tag_id": primary,
+                     "tag_ids": [auto] + [t for t in extra if t != primary]}  # fmt: skip
+            try:
+                out = stash_query(server, MARKER_CREATE, {"input": {**entry, "end_seconds": float(m["to"])} if ends else entry})
+            except ValueError as error:
+                if not ends or "end_seconds" not in str(error):
+                    raise
+                ends = False  # a Stash before end times on markers
+                out = stash_query(server, MARKER_CREATE, {"input": entry})
+            added.append([out["sceneMarkerCreate"]["id"], m["act"], float(m["from"]), float(m["to"]) if ends else None, primary, entry["tag_ids"]])
+    have = {t["id"] for t in scene["tags"]}
+    new_tags = []
+    for act in acts:
+        tid = tag_id(tag_for(tags, act)["name"])
+        if tid not in have and tid not in [t[0] for t in new_tags]:
+            new_tags.append([tid, tag_for(tags, act)["name"]])
+    if new_tags:
+        stash_query(server, "mutation AutoSeekTags($input: BulkSceneUpdateInput!) { bulkSceneUpdate(input: $input) { id } }",
+                    {"input": {"ids": [scene_id], "tag_ids": {"mode": "ADD", "ids": [t[0] for t in new_tags]}}})  # fmt: skip
+        if "custom_fields" in scene:
+            old = [n.strip() for n in str((scene.get("custom_fields") or {}).get(AUTO_FIELD) or "").split(",") if n.strip()]
+            names = list(dict.fromkeys(old + [t[1] for t in new_tags]))
+            with contextlib.suppress(ValueError):  # the tags stay, unlabelled
+                stash_query(server, "mutation AutoSeekField($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id } }",
+                            {"input": {"id": scene_id, "custom_fields": {"partial": {AUTO_FIELD: ", ".join(names)}}}})  # fmt: skip
+    record_run(scene_id, added, new_tags, did_markers, did_tags, by)
+    return {"markers": added, "tags": new_tags}
+
+
+def undo_marks(scene_id: str, server: dict, marker_ids: list | None = None, tags_only: bool = False) -> dict:
+    """Take back what Auto Seek added to a scene (or only these markers, or
+    only its scene tags). Markers the viewer has edited since stay, as the
+    viewer's own. The scene keeps its record, so automatic runs don't add
+    them again, and a refresh skips the markers taken back."""
+    run = marker_run(scene_id)
+    if not run:
+        return {"markers": 0, "tags": 0}
+    gone, edited, auto = [], [], None
+    if marker_ids is not None:  # picked one by one in the review list
+        gone = [m for m in run["markers"] if m[0] in marker_ids]
+    elif not tags_only:
+        untouched, edited, missing, auto = check_marks(scene_id, server, run)
+        gone = untouched + missing
+    drop_markers(server, gone)
+    release_edited(server, edited, auto)
+    tags = run["tags"] if marker_ids is None else []
+    drop_tags(scene_id, server, tags)
+    out = {id(m) for m in gone} | {id(rec) for rec, _ in edited}
+    run["markers"] = [m for m in run["markers"] if id(m) not in out]
+    run["rejected"] += [[m[1], m[2]] for m in gone]
+    run["tags"] = [] if marker_ids is None else run["tags"]
+    run["undone_at"] = now()
+    save_run(scene_id, run)
+    return {"markers": len(gone), "tags": len(tags)}
+
+
+def not_rejected(markers: list, rejected: list) -> list:
+    """Leave out markers the viewer took back before (same act within NEAR_S)."""
+    return [m for m in markers if not any(act == m["act"] and abs(at - m["from"]) <= NEAR_S for act, at in rejected)]
+
+
+def clear_for_refresh(scene_id: str, server: dict, markers: bool, tags: bool) -> dict:
+    """Before re-marking a scene: delete Auto Seek's untouched markers (if
+    `markers`) and scene tags (if `tags`); edited markers become the
+    viewer's own, deleted ones count as taken back."""
+    run = marker_run(scene_id) or empty_run()
+    if markers:
+        untouched, edited, missing, auto = check_marks(scene_id, server, run)
+        drop_markers(server, untouched)
+        release_edited(server, edited, auto)
+        run["rejected"] += [[m[1], m[2]] for m in missing]
+        run["markers"], run["markers_at"] = [], None
+    if tags:
+        drop_tags(scene_id, server, run["tags"])
+        run["tags"], run["tags_at"] = [], None
+    save_run(scene_id, run)
+    return run
+
+
+def only_tag_ok(settings: dict, scene_tags: list[str]) -> bool:
+    """The optional "Only scenes tagged" setting: no tag set, or the scene has it."""
+    wanted = str(settings.get("onlyTag") or "").strip().lower()
+    return not wanted or wanted in (name.strip().lower() for name in scene_tags)
+
+
+def queued_marks(scene_id: str) -> dict | None:
+    with contextlib.closing(cache()) as connection:
+        row = connection.execute(
+            "SELECT markers, tags, state, result, refresh FROM marker_queue WHERE scene_id = ?", (scene_id,)
+        ).fetchone()
+    return None if row is None else {"markers": bool(row[0]), "tags": bool(row[1]), "state": row[2],
+                                      "result": json.loads(row[3]) if row[3] else None, "refresh": bool(row[4])}  # fmt: skip
+
+
+def finish_queued(scene_id: str, state: str, result: dict) -> None:
+    with contextlib.closing(cache()) as connection, connection:
+        connection.execute(
+            "UPDATE marker_queue SET state = ?, result = ? WHERE scene_id = ?", (state, json.dumps(result), scene_id)
+        )
+
+
+def auto_marks(scene_id: str, server: dict, settings: dict, markers: bool = False, tags: bool = False) -> dict:
+    """After a scene's scan: add its markers and scene tags when the settings
+    (within "Only scenes tagged"), a Scenes page selection or a task ask for
+    them, once per scene. Returns what was added."""
+    asked = queued_marks(scene_id)
+    if asked and asked["state"] != "queued":
+        asked = None
+    want_m = markers or (asked or {}).get("markers") or settings.get("autoMarkers") is True
+    want_t = tags or (asked or {}).get("tags") or settings.get("autoTags") is True
+    run = marker_run(scene_id) or {}
+    refresh = bool(asked and asked["refresh"])
+    if refresh:  # replacing older markers: what the scene had before
+        want_m, want_t = asked["markers"], asked["tags"]
+    else:
+        want_m = bool(want_m and not run.get("markers_at"))
+        want_t = bool(want_t and not run.get("tags_at"))
+    result = {"markers": 0, "tags": 0}
+    try:
+        # A refresh clears the older markers only once the new scan is there.
+        if refresh and (want_m or want_t) and marker_plan(scene_id, server, settings, narrow=want_m) is not None:
+            run = clear_for_refresh(scene_id, server, want_m, want_t)
+        if want_m or want_t:
+            proposal = scene_proposal(scene_id, server, settings, narrow=want_m)
+            if proposal is None:
+                result["error"] = "not scanned"
+            elif asked or only_tag_ok(settings, proposal["scene_tags"]):
+                picks, acts = default_picks(proposal)
+                picks = not_rejected(picks, run.get("rejected") or [])
+                out = add_marks(scene_id, server, picks if want_m else [], [t["act"] for t in acts] if want_t else [],
+                                want_m, want_t, made_by(settings))  # fmt: skip
+                result = {"markers": len(out["markers"]), "tags": len(out["tags"]), "duration": proposal["duration"],
+                          "marks": [[m[1], m[2]] for m in out["markers"]]}  # fmt: skip
+            else:
+                result["skipped"] = "not tagged"
+        elif asked:
+            result["skipped"] = "added before"
+    except FilesMissing:
+        raise
+    except Exception as error:
+        if asked:
+            finish_queued(scene_id, "failed", {**result, "error": str(error)[:300]})
+        raise
+    if asked:
+        finish_queued(scene_id, "done", result)
+    return result
+
+
+def markers_view(args: dict, server: dict) -> dict:
+    """Op "markers": the review panel's list for a scanned scene."""
+    scene_id = str(int(args["scene_id"]))
+    proposal = scene_proposal(scene_id, server, settings_now(server), narrow=args.get("narrow", True) is not False)
+    return proposal or {"markers": [], "tags": [], "error": "This scene isn't scanned with the current model yet"}
+
+
+def save_marks(args: dict, server: dict) -> dict:
+    """Op "save_markers": the markers ({act, from, to}) and scene tags (acts)
+    the viewer ticked."""
+    scene_id = str(int(args["scene_id"]))
+    markers = []
+    for m in args.get("markers") or []:
+        if m.get("act") in SHOWN_ACTS and 0 <= float(m["from"]) < float(m["to"]):
+            kind = {"kind": m["kind"]} if m["act"] == CUMSHOT and m.get("kind") in FINISH else {}
+            markers.append({"act": m["act"], "from": float(m["from"]), "to": float(m["to"]), **kind})
+    acts = [a for a in args.get("tags") or [] if a in ACTS or a == CUMSHOT]
+    return add_marks(scene_id, server, markers, acts, bool(markers), bool(acts), made_by(settings_now(server)))
+
+
+def undo_view(args: dict, server: dict) -> dict:
+    """Op "undo_markers": a scene's (or the listed scenes') Auto Seek
+    markers and scene tags, or only `marker_ids`."""
+    ids = [str(int(i)) for i in args.get("ids") or [args["scene_id"]]]
+    only = [str(i) for i in args["marker_ids"]] if args.get("marker_ids") else None
+    done = {"markers": 0, "tags": 0}
+    for scene_id in ids:
+        out = undo_marks(scene_id, server, only, args.get("tags_only") is True)
+        done = {k: done[k] + out[k] for k in done}
+    return done
+
+
+def bulk_marks(args: dict, server: dict) -> dict:
+    """Op "bulk_markers": queue the selected scenes for the background
+    worker, which scans any not scanned yet and then marks them."""
+    ids = [str(int(i)) for i in args.get("ids") or []][:5000]
+    markers, tags = bool(args.get("markers", True)), bool(args.get("tags", False))
+    settings = settings_now(server)
+    if not timeline_on(settings):
+        raise ValueError('Markers come from the whole-scene scan, which is off ("Don\'t scan whole scenes")')
+    with contextlib.closing(cache()) as connection, connection:
+        connection.executemany(
+            "INSERT OR REPLACE INTO marker_queue (scene_id, markers, tags, added_at, state, result) VALUES (?, ?, ?, ?, 'queued', NULL)",
+            [(i, int(markers), int(tags), now()) for i in ids],
+        )
+        connection.executemany(
+            "INSERT INTO pending (scene_id, added_at, priority) VALUES (?, ?, 1) "
+            "ON CONFLICT(scene_id) DO UPDATE SET priority = max(priority, 1)",
+            [(i, now()) for i in ids],
+        )
+    start_worker(server)
+    return bulk_status({"ids": ids}, server)
+
+
+def bulk_check(args: dict, server: dict) -> dict:
+    """Op "bulk_check": of the selected scenes, how many are scanned with the
+    current model, and how many have had their markers already."""
+    ids = [str(int(i)) for i in args.get("ids") or []]
+    settings = settings_now(server)
+    model = timeline_id(size_of(settings), timeline_spacing(settings))
+    scanned = marked = 0
+    with contextlib.closing(cache()) as connection:
+        for i in range(0, len(ids), 500):
+            part = ids[i : i + 500]
+            marks = ",".join("?" * len(part))
+            scanned += connection.execute(
+                f"SELECT count(*) FROM timeline WHERE model = ? AND state = 1 AND scene_id IN ({marks})", (model, *part)
+            ).fetchone()[0]
+            marked += connection.execute(
+                f"SELECT count(*) FROM marker_run WHERE markers_at IS NOT NULL AND scene_id IN ({marks})", part
+            ).fetchone()[0]
+    return {"total": len(ids), "scanned": scanned, "marked": marked, "timeline": timeline_on(settings)}
+
+
+def bulk_status(args: dict, server: dict) -> dict:
+    """Op "bulk_status": each selected scene's state: queued, scanning (with
+    how far), done or failed (with what was added)."""
+    ids = [str(int(i)) for i in args.get("ids") or []]
+    out = {}
+    for scene_id in ids:
+        asked = queued_marks(scene_id)
+        if asked is None:
+            out[scene_id] = {"state": "none"}
+            continue
+        if asked["state"] != "queued":
+            out[scene_id] = {"state": asked["state"], **(asked["result"] or {})}
+            continue
+        row = load_timeline(scene_id)
+        state = {"state": "queued"}
+        if row and row["state"] == 0 and row["duration"]:
+            grid = timeline_grid(row["duration"], _spacing_of(row))
+            state = {"state": "scanning", "done": len({t for t, _ in row["frames"]} & set(grid)) / max(1, len(grid))}
+        elif row and row["state"] == 1:
+            state = {"state": "marking"}
+        out[scene_id] = state
+    return {"scenes": out}
+
+
+def _spacing_of(row: dict) -> float:
+    """The grid spacing a timeline row was scanned at (its model id ends in x<spacing>)."""
+    for part in row["model"].split("/"):
+        if part.startswith("x"):
+            with contextlib.suppress(ValueError):
+                return float(part[1:].split("+")[0])
+    return TIMELINE["spacing_s"]
+
+
+def markers_task(args: dict, server: dict) -> dict:
+    """Tasks → Add markers to scanned scenes: every scene scanned with the
+    current model that hasn't had its markers yet (within "Only scenes
+    tagged"); scene tags too when "Tag scenes after a scan" is on."""
+    lower_priority()
+    settings = settings_now(server)
+    model = timeline_id(size_of(settings), timeline_spacing(settings))
+    with contextlib.closing(cache()) as connection:
+        ids = [r[0] for r in connection.execute(
+            "SELECT t.scene_id FROM timeline t LEFT JOIN marker_run r ON r.scene_id = t.scene_id "
+            "WHERE t.model = ? AND t.state = 1 AND r.markers_at IS NULL ORDER BY t.updated_at DESC", (model,))]  # fmt: skip
+    added = scenes = failed = 0
+    progress(0, f"Auto Seek: {len(ids)} scanned scenes to mark")
+    for n, scene_id in enumerate(ids, 1):
+        try:
+            out = auto_marks(scene_id, server, settings, markers=True, tags=settings.get("autoTags") is True)
+            added += out["markers"]
+            scenes += bool(out["markers"] or out["tags"])
+        except FilesMissing:
+            raise
+        except Exception:
+            failed += 1
+        if n % 5 == 0 or n == len(ids):
+            progress(n / len(ids), f"Auto Seek: {n}/{len(ids)} scenes, {added} markers added")
+    return {"markers": added, "scenes": scenes, "failed": failed}
+
+
+def remove_task(args: dict, server: dict) -> dict:
+    """Tasks → Remove Auto Seek markers: every marker carrying the Auto Seek
+    tag, and the scene tags Auto Seek added. The viewer's own stay."""
+    with contextlib.closing(cache()) as connection:
+        ids = [r[0] for r in connection.execute("SELECT scene_id FROM marker_run")]
+    removed = {"markers": 0, "tags": 0}
+    for n, scene_id in enumerate(ids, 1):
+        out = undo_marks(scene_id, server)
+        removed = {k: removed[k] + out[k] for k in removed}
+        if n % 10 == 0:
+            progress(n / max(1, len(ids)), f"Auto Seek: {n}/{len(ids)} scenes")
+    # Markers saved before Auto Seek kept a record of them.
+    tags = stash_query(server, "query AutoSeekTagId($q: String!) { findTags(filter: { q: $q, per_page: -1 }) { tags { id name } } }",
+                       {"q": AUTO_TAG})["findTags"]["tags"]  # fmt: skip
+    auto = match_tag(tags, [AUTO_TAG])
+    if auto:
+        left = stash_query(server, "query AutoSeekLeft($t: [ID!]) { findSceneMarkers(scene_marker_filter: { tags: { value: $t, modifier: INCLUDES } }, filter: { per_page: -1 }) { scene_markers { id title tags { id } } } }",
+                           {"t": [auto["id"]]})["findSceneMarkers"]["scene_markers"]  # fmt: skip
+        mine = [m for m in left if (m.get("title") or "") or [t["id"] for t in m.get("tags") or []] != [auto["id"]]]
+        release_edited(server, [(None, m) for m in mine], auto["id"])
+        for marker in left:
+            if marker in mine:
+                continue
+            with contextlib.suppress(ValueError):
+                stash_query(server, "mutation AutoSeekUnmark($id: ID!) { sceneMarkerDestroy(id: $id) }", {"id": marker["id"]})
+                removed["markers"] += 1
+    progress(1, f"Auto Seek: removed {removed['markers']} markers and {removed['tags']} scene tags")
+    return removed
+
+
+def refresh_task(args: dict, server: dict) -> dict:
+    """Tasks → Refresh Auto Seek markers: every scene whose markers or scene
+    tags came from an older model or older marker rules is queued; the
+    background worker scans it again with the current model, then replaces
+    Auto Seek's untouched markers and tags. Edited markers stay as the
+    viewer's own; markers taken back or deleted aren't added again; scenes
+    the viewer undid entirely are left alone."""
+    settings = settings_now(server)
+    if not timeline_on(settings):
+        raise ValueError('Markers come from the whole-scene scan, which is off ("Don\'t scan whole scenes")')
+    current = made_by(settings)
+    with contextlib.closing(cache()) as connection:
+        rows = connection.execute(
+            "SELECT r.scene_id, r.markers_at IS NOT NULL, r.tags_at IS NOT NULL, t.model = ? AND t.state = 1 "
+            "FROM marker_run r LEFT JOIN timeline t ON t.scene_id = r.scene_id "
+            "WHERE (r.markers_at IS NOT NULL OR r.tags_at IS NOT NULL) AND (r.made_by IS NULL OR r.made_by != ?) "
+            "AND NOT (r.undone_at IS NOT NULL AND r.markers = '[]' AND r.tags = '[]')",
+            (timeline_id(size_of(settings), timeline_spacing(settings)), current)).fetchall()  # fmt: skip
+    with contextlib.closing(cache()) as connection, connection:
+        connection.executemany(
+            "INSERT OR REPLACE INTO marker_queue (scene_id, markers, tags, added_at, state, result, refresh) "
+            "VALUES (?, ?, ?, ?, 'queued', NULL, 1)", [(r[0], int(r[1]), int(r[2]), now()) for r in rows])  # fmt: skip
+        # Scenes whose scan is current only need re-marking (seconds): ahead
+        # of selected scenes still to scan; the rest scan in the background.
+        connection.executemany(
+            "INSERT INTO pending (scene_id, added_at, priority) VALUES (?, ?, ?) "
+            "ON CONFLICT(scene_id) DO UPDATE SET priority = max(priority, excluded.priority)",
+            [(r[0], now(), 2 if r[3] else 0) for r in rows],
+        )
+    if rows:
+        start_worker(server)
+    progress(1, f"Auto Seek: {len(rows)} scenes queued to refresh their markers in the background")
+    return {"queued": len(rows)}
+
+
 def analyse_scene(scene_id: str, server: dict, eager: bool = False) -> dict:
     """Find the start of one scene and cache it. `eager` (someone is waiting
     for it) cuts each pass's frames in parallel."""
@@ -1888,6 +2871,33 @@ def analyse(args: dict, server: dict) -> dict:
         return {"downloading": True}
 
 
+def rescan(args: dict, server: dict) -> dict:
+    """Development aid (the player's Re-analyse button on a +dev install):
+    forget this scene's start, timeline and narrowed starts, work the start
+    out again now and put the whole-scene scan first in line; markers Auto
+    Seek added are redone once it is scanned. A start the viewer marked stays."""
+    scene_id = str(int(args["scene_id"]))
+    with contextlib.closing(cache()) as connection, connection:
+        for table in ("start_point", "timeline", "refined_start", "failure"):
+            connection.execute(f"DELETE FROM {table} WHERE scene_id = ?", (scene_id,))  # noqa: S608
+        # Markers Auto Seek added are redone after the new scan, as the
+        # Refresh task does (edited ones stay the viewer's; an undone scene stays undone).
+        run = connection.execute(
+            "SELECT markers_at IS NOT NULL, tags_at IS NOT NULL FROM marker_run WHERE scene_id = ? "
+            "AND (markers_at IS NOT NULL OR tags_at IS NOT NULL) "
+            "AND NOT (undone_at IS NOT NULL AND markers = '[]' AND tags = '[]')", (scene_id,)).fetchone()  # fmt: skip
+        if run:
+            connection.execute(
+                "INSERT OR REPLACE INTO marker_queue (scene_id, markers, tags, added_at, state, result, refresh) "
+                "VALUES (?, ?, ?, ?, 'queued', NULL, 1)", (scene_id, int(run[0]), int(run[1]), now()))  # fmt: skip
+    try:
+        result = analyse_scene(scene_id, server, eager=True)
+    except StillDownloading:
+        return {"downloading": True}
+    queue_scene(scene_id, server, priority=int(time.time()))
+    return {"start": result.get("start"), "model": result.get("model"), "queued": True, "remark": bool(run)}
+
+
 def done_ids(ids: list[str], current_id: str) -> set[str]:
     """Scenes with a current answer (computed by this model for this stage,
     marked by the viewer, or failed with it)."""
@@ -2046,6 +3056,16 @@ def work_on(scene_id: str, server: dict, settings: dict, yields: bool = False) -
             if isinstance(error, (FilesMissing, Paused)) or "can't run" in str(error):
                 raise
             return "failed"  # kept in the timeline row (state 2)
+    # Markers and scene tags, when a setting or the Scenes page asks; a
+    # failure here doesn't fail the scan.
+    try:
+        out = auto_marks(scene_id, server, settings)
+        if out["markers"] or out["tags"]:
+            did += "+markers"
+    except FilesMissing:
+        raise
+    except Exception:
+        pass
     return did
 
 
@@ -2053,10 +3073,13 @@ def worker() -> None:
     """Analyse queued scenes until none are left. One worker at a time."""
     server = json.loads(sys.stdin.read() or "{}")
     lower_priority()
+    code = code_stamp()
     with open(WORKER_LOCK_PATH, "a+b") as handle:
         if not try_lock(handle):
             return
         while True:
+            if code_stamp() != code:
+                break  # the plugin was updated: hand over to a worker with the new code
             with contextlib.closing(cache()) as connection:
                 row = connection.execute(
                     "SELECT scene_id FROM pending ORDER BY priority DESC, added_at LIMIT 1"
@@ -2073,6 +3096,15 @@ def worker() -> None:
                 continue  # it stays queued, behind the scene a page asked for
             with contextlib.closing(cache()) as connection, connection:
                 connection.execute("DELETE FROM pending WHERE scene_id = ?", (scene_id,))
+    start_worker(server)
+
+
+def code_stamp() -> tuple:
+    """This file's size and time, so a running worker notices an update."""
+    with contextlib.suppress(OSError):
+        info = os.stat(os.path.abspath(__file__))
+        return (info.st_size, info.st_mtime_ns)
+    return ()
 
 
 def queue_scene(scene_id: str, server: dict, priority: int = 0) -> None:
@@ -2136,6 +3168,16 @@ def timeline_view(args: dict, server: dict) -> dict:
         acts = {t: None if a is None else [v / 100 for v in a] for t, a in frames}
         firsts = {act: hit for act, (_, hit) in act_hits(acts, shown["duration"]).items()}
     duration = shown["duration"] if shown else None
+    # A finish only the fallback finds (short, below the line): shown as a block too.
+    extra = []
+    if shown and state == "done":
+        rows = sorted((float(t), a) for t, a in frames if a is not None)
+        extra = [[act, a, b] for act, a, b, *fallback in act_blocks(rows, duration, timeline_spacing(settings), TIMELINE["threshold"]) if fallback]
+    firsts = shown_firsts(firsts)
+    firsts = {**firsts, **{act: a for act, a, _ in extra if act not in firsts}}
+    # The four finish scores where a cum shot shows, so the lane can say which kind.
+    kinds = [[t, [a[j] for j in FINISH_COLS]] for t, a in frames if a is not None and act_score(CUMSHOT, a) >= 20]
+    frames = [[t, shown_scores(a)] for t, a in frames]
     grid = set(timeline_grid(duration, timeline_spacing(settings))) if duration else set()
     return {
         "state": state,
@@ -2143,14 +3185,42 @@ def timeline_view(args: dict, server: dict) -> dict:
         "duration": duration,
         "spacing": timeline_spacing(settings),
         "threshold": TIMELINE["threshold"],
-        "acts": list(ACTS),
+        "acts": list(SHOWN_ACTS),  # the four finishes as one cum shot
         "frames": frames,
         "firsts": firsts,
+        "extra": extra,  # [act, from, to]: blocks the fallback found
+        "finish": {"acts": list(FINISH), "frames": kinds},  # [t, scores per FINISH]
+        # Block starts narrowed with the model: [act, grid_s, start_s].
+        "refined": refined_starts(scene_id, model) if shown and state == "done" else [],
         "planned": len(grid),
         "scanned": len(grid & {t for t, _ in frames}),
         # How far along the scene the scan has got (it goes left to right).
         "position": max(grid & {t for t, _ in frames}, default=0),
+        # What Auto Seek added to the scene, and whether it is about to
+        # (scanned, still queued, and a setting or the Scenes page asks).
+        "marks": marks_brief(scene_id) if state == "done" else None,
+        "marking": state == "done" and marking_soon(scene_id, settings),
     }
+
+
+def marks_brief(scene_id: str) -> dict | None:
+    run = marker_run(scene_id)
+    if not run:
+        return None
+    return {"markers": run["markers"], "tags": [name for _, name in run["tags"]],
+            "at": max(filter(None, (run["markers_at"], run["tags_at"])), default=None), "undone": run["undone_at"]}  # fmt: skip
+
+
+def marking_soon(scene_id: str, settings: dict) -> bool:
+    if not queued(scene_id):
+        return False
+    asked = queued_marks(scene_id)
+    if asked and asked["state"] == "queued":
+        return True
+    run = marker_run(scene_id) or {}
+    return (settings.get("autoMarkers") is True and not run.get("markers_at")) or (
+        settings.get("autoTags") is True and not run.get("tags_at")
+    )
 
 
 def mark_point(args: dict) -> dict:
@@ -2191,13 +3261,24 @@ OPERATIONS = {
     "ensure": lambda args, server: follow_settings(server) or ensure(),
     "get": lambda args, server: get_points(args),
     "analyse": analyse,
+    "rescan": rescan,
     "progress": lambda args, server: scan_progress(args),
     "timeline": timeline_view,
     "frame": frame_preview,
+    "refine": refine_starts,
     "mark": lambda args, server: mark_point(args),
     "unmark": lambda args, server: unmark_point(args),
     "library": library_task,
     "hook": hook,
+    "markers": markers_view,
+    "save_markers": save_marks,
+    "undo_markers": undo_view,
+    "bulk_markers": bulk_marks,
+    "bulk_status": bulk_status,
+    "bulk_check": bulk_check,
+    "markers_task": markers_task,
+    "refresh_markers_task": refresh_task,
+    "remove_markers_task": remove_task,
 }
 
 

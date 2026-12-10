@@ -151,14 +151,17 @@
       .every((typed) => words.some((word) => word.startsWith(typed)));
   }
 
-  const ACT_LABELS = new Map(ACT_GROUPS.flatMap((group) => group.acts.map(([name, label]) => [name, label])));
+  // The timeline shows the four finishes as one act (auto_seek.py CUMSHOT).
+  const ACT_LABELS = new Map([...ACT_GROUPS.flatMap((group) => group.acts.map(([name, label]) => [name, label])), ["cumshot", "Cumshot"]]);
   const actLabel = (name) => ACT_LABELS.get(name) || name;
 
   // The timeline's rows from the backend's answer (op "timeline"): every act
   // that first shows somewhere, in the order it does, then acts the model
   // was fairly sure of somewhere without a clear start. Frames are
   // [time, [percent per act] or null]; each row gets its [time, score] pairs.
-  function timelineRows({ acts = [], frames = [], firsts = {} }, floor = 0.5) {
+  // Given the lanes' `threshold` (and spacing, duration), a start the lane
+  // shows no block near becomes its first block's start (see clearFirst).
+  function timelineRows({ acts = [], frames = [], firsts = {}, refined = [] }, floor = 0.5, threshold = null, spacing = 10, duration = Infinity) {
     const sorted = frames.filter(([, scores]) => scores).sort((a, b) => a[0] - b[0]);
     const rows = [];
     acts.forEach((name, j) => {
@@ -166,11 +169,25 @@
       const points = sorted.map(([time, scores]) => [time, scores[j] / 100]);
       const top = points.reduce((best, point) => (!best || point[1] > best[1] ? point : best), null);
       const peak = top ? top[1] : 0;
-      const first = firsts[name];
+      const first = threshold == null ? firsts[name] : clearFirst(points, firsts[name], threshold, floor, spacing, duration, refined, name);
       if (first == null && peak < floor) return;
       rows.push({ name, label: actLabel(name), first: first ?? null, peak, peakAt: top ? top[0] : null, points });
     });
     return rows.sort((a, b) => (a.first ?? Infinity) - (b.first ?? Infinity) || b.peak - a.peak);
+  }
+
+  // Where the search found an act starting (`first`), as the lane shows it:
+  // a start inside a block or up to a minute (less in a short scene) before
+  // one stands; one nowhere near a block is a brief spike the lane doesn't
+  // show, so the first block after it (or else the first block) starts the
+  // act instead. An act with no block keeps the search's start.
+  function clearFirst(points, first, threshold = 0.8, floor = 0.5, spacing = 10, duration = Infinity, refined = [], act = null) {
+    if (first == null) return first;
+    const stretches = actStretches(points, threshold, floor, spacing, duration);
+    if (!stretches.length) return first;
+    const near = Math.min(60, duration / 10);
+    if (stretches.some((stretch) => stretch.to - spacing >= first && stretch.from - near <= first)) return first;
+    return refinedAt(refined, act, (stretches.find((stretch) => stretch.from >= first) || stretches[0]).from);
   }
 
   // Where an act clearly is: stretches of frames ([time, score], in time
@@ -209,19 +226,23 @@
   // Where tapping an act's name steps to: one stop per stretch where the
   // act clearly is (see actStretches; it reaches `threshold`, the lane's
   // hit colour), at its peak, except the stretch where the act clearly
-  // starts (`first`), which stops there. An act with only brief sure
-  // moments steps through those, and one never that sure through its
+  // starts (`first`), which stops there; a start more than a minute (less in
+  // a short scene) before every stretch is a brief spike the lane doesn't
+  // show, and is left out. An act with only brief sure moments steps
+  // through those (and its start), and one never that sure through its
   // stretches at or above `floor`. Sorted, in seconds.
   function actStops(points, first = null, floor = 0.5, threshold = null, spacing = 10, duration = Infinity) {
     const sure = threshold ?? floor;
     let stretches = actStretches(points, sure, floor, spacing, duration);
+    const shown = stretches.length > 0;
     if (!stretches.length) stretches = actStretches(points, sure, floor, spacing, duration, true);
     if (!stretches.length) stretches = actStretches(points, floor, floor, spacing, duration, true);
     const stops = stretches.map((stretch) => stretch.peak[0]);
     if (first != null) {
-      const holds = stretches.findIndex((stretch) => stretch.to - spacing >= first);
+      const near = Math.min(60, duration / 10);
+      const holds = stretches.findIndex((stretch) => stretch.to - spacing >= first && stretch.from - near <= first);
       if (holds >= 0 && stretches[holds].peak[0] >= first - 15) stops[holds] = first;
-      else stops.push(first);
+      else if (holds >= 0 || !shown) stops.push(first);
     }
     return [...new Set(stops)].sort((a, b) => a - b);
   }
@@ -278,9 +299,12 @@
   // that one has been surer for 30 s (less in a short scene), from where its
   // lead began, so two acts at once don't make it flicker. Frames no
   // stretch covers leave a gap.
-  function chapters(frames, acts, threshold = 0.8, spacing = 10, duration = Infinity, stay = 0.5) {
+  function chapters(frames, acts, threshold = 0.8, spacing = 10, duration = Infinity, stay = 0.5, extra = []) {
     const sorted = frames.filter(([, scores]) => scores).sort((a, b) => a[0] - b[0]);
-    const cover = acts.map((name, j) => (j === 0 ? [] : actStretches(sorted.map(([time, scores]) => [time, (scores[j] ?? 0) / 100]), threshold, stay, spacing, duration)));
+    const cover = acts.map((name, j) => (j === 0 ? [] : [
+      ...actStretches(sorted.map(([time, scores]) => [time, (scores[j] ?? 0) / 100]), threshold, stay, spacing, duration),
+      ...extra.filter(([act]) => act === name).map(([, from, to]) => ({ from, to, peak: [from, 1] })),
+    ]));
     const covers = (j, time) => cover[j].some((stretch) => time >= stretch.from && time < stretch.to);
     const need = Math.max(1, Math.round(Math.min(30, duration / 20) / spacing));
     const out = [];
@@ -339,7 +363,7 @@
     // Sex
     "missionary": "#5b9dff", "cowgirl": "#0579d0", "doggy style": "#90adfb", "prone bone": "#2150ae", "side/spoon": "#1291e5", "ballerina": "#90c0fd", "stand & carry": "#465ec3", "pile driving": "#54adfc", "scissoring": "#4e7ade",
     // Finish
-    "facial": "#b98cff", "in mouth": "#8568d9", "on body": "#d79ffe", "creampie": "#7640ab",
+    "facial": "#b98cff", "in mouth": "#8568d9", "on body": "#d79ffe", "creampie": "#7640ab", "cumshot": "#b98cff",
   };
   function actColour(name) {
     return ACT_COLOURS[name] || "#f5b400";
@@ -359,6 +383,12 @@
     return actStretches(points, threshold, stay, spacing, duration).map((stretch) => [stretch.from, stretch.to]);
   }
 
+  // Blocks the server's finish fallback found for `act` (short finishes
+  // below the line), as [from, to) pairs, added to the lane's own.
+  function extraRuns(view, act) {
+    return (view.timelineExtra || []).filter(([name]) => name === act).map(([, from, to]) => [from, to]);
+  }
+
   // The part of the scene the lanes show, [from, to): at least `least`
   // seconds (or the whole scene, if shorter), kept inside the scene.
   function zoomWindow(from, to, duration, least) {
@@ -374,6 +404,14 @@
     const found = RULER_STEPS.findIndex((step) => (step / span) * width >= 56);
     const k = found < 0 ? RULER_STEPS.length - 1 : found;
     return [RULER_STEPS[k], RULER_STEPS[Math.max(0, k - 1)]];
+  }
+
+  // ── markers ──
+  // Where the model narrowed a block's start down to (op "markers" keeps
+  // them on the server): `refined` is [act, grid_s, start_s].
+  function refinedAt(refined, act, from) {
+    const found = (refined || []).find(([name, grid]) => name === act && Math.abs(grid - from) < 0.01);
+    return found ? found[2] : from;
   }
 
   // ── end pure helpers ───────────────────────────────────────────────────
@@ -1296,6 +1334,39 @@
     resolve(view).catch(() => {});
   }
 
+  // A development install (+dev version): a Re-analyse button under the
+  // player that forgets this scene's start and timeline and works them out
+  // again with the current model, whatever "Analyse only when I ask" says.
+  let devMode = null;
+  function devRescan(id, video) {
+    devMode ??= operation({ op: "status" }).then((answer) => answer.dev === true).catch(() => false);
+    devMode.then((dev) => {
+      if (!dev || current?.id !== id) return;
+      const wrapper = video.closest(".video-wrapper");
+      if (!wrapper?.parentElement) return;
+      document.querySelectorAll(".auto-seek-dev").forEach((old) => old.remove());
+      const box = document.createElement("div");
+      box.className = "auto-seek-dev";
+      box.innerHTML = '<button type="button" class="btn btn-secondary btn-sm">Re-analyse (dev)</button><span class="auto-seek-dev-text"></span>';
+      const button = box.querySelector("button");
+      const text = box.querySelector(".auto-seek-dev-text");
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        text.textContent = "Analysing again with the current model…";
+        try {
+          const answer = await operation({ op: "rescan", scene_id: id });
+          if (answer.downloading) throw new Error("The model is still downloading");
+          location.reload();
+        } catch (error) {
+          text.textContent = error.message || String(error);
+          button.disabled = false;
+        }
+      });
+      const host = wrapper.closest(".scene-player-container");
+      if (host) host.appendChild(box); else wrapper.after(box);
+    });
+  }
+
   let observer = null;
   function onLocation(pathname) {
     observer?.disconnect();
@@ -1303,7 +1374,7 @@
     const id = sceneIdFrom(pathname);
     if (!id) {
       current = null;
-      document.querySelectorAll(".auto-seek-strip, .auto-seek-timeline, .auto-seek-ask").forEach((element) => element.remove());
+      document.querySelectorAll(".auto-seek-strip, .auto-seek-timeline, .auto-seek-ask, .auto-seek-dev").forEach((element) => element.remove());
       return;
     }
     // Start right away; the player mounts a moment later and finds it running.
@@ -1317,6 +1388,7 @@
       bar.querySelector(".auto-seek-mark")?.remove();
       video.closest(".video-js").querySelector(".auto-seek-pill")?.remove();
       attach(id, video, bar);
+      devRescan(id, video);
       return true;
     };
     if (tryAttach()) return;
@@ -1343,6 +1415,686 @@
     try { localStorage.setItem(key, on ? "1" : "0"); } catch (error) { /* this page only */ }
   }
 
+  // ── Add markers / Tag scene ──
+  // What the server proposes for a scanned scene (op "markers"), to untick
+  // and save (op "save_markers"); it keeps what it added, for Undo and so a
+  // scene gets its markers once. What it writes stays recognisable, to
+  // remove it or keep it out of training: each marker carries the tag
+  // AUTO_TAG, and the scene's custom field AUTO_FIELD lists the scene tags
+  // it added (Stash v0.28+).
+  const AUTO_TAG = "Auto Seek";
+  const AUTO_FIELD = "auto_seek_tags";
+  const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
+
+  // ── markers and scene tags (the server proposes and saves them) ────────
+
+  const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+  // A panel under the timeline's header, loading at first. One at a time.
+  function markBox(view, kind, loading) {
+    const panel = view.timeline;
+    if (!panel) return null;
+    panel.querySelector(".auto-seek-mk")?.remove();
+    const box = document.createElement("div");
+    box.className = `auto-seek-mk is-${kind} is-loading`;
+    box.innerHTML = `<p class="auto-seek-mk-note"><span class="auto-seek-mk-spin" aria-hidden="true"></span>${loading}</p>`;
+    panel.querySelector(".auto-seek-tl-top").after(box);
+    box.close = () => {
+      box.dispatchEvent(new Event("auto-seek-close"));
+      if (reducedMotion()) { box.remove(); return; }
+      box.classList.add("is-closing");
+      box.addEventListener("animationend", () => box.remove(), { once: true });
+    };
+    return box;
+  }
+
+  function laneTrack(view, act) {
+    return view.timeline?.querySelector(`.auto-seek-tl-row[data-act="${CSS.escape(act)}"] .auto-seek-tl-track`) || null;
+  }
+
+  // A bracket that locks onto a marker's start on its lane.
+  function lockOn(view, act, time, duration) {
+    const track = laneTrack(view, act);
+    if (!track || !(duration > 0) || reducedMotion()) return;
+    const lock = document.createElement("i");
+    lock.className = "auto-seek-mk-lock";
+    lock.style.left = `${((100 * time) / duration).toFixed(2)}%`;
+    lock.style.setProperty("--as-c", actColour(act));
+    track.appendChild(lock);
+    lock.addEventListener("animationend", () => lock.remove(), { once: true });
+  }
+
+  // Pins on Stash's seek bar where markers were just added (Stash draws its
+  // own once the page reloads); they belong to one scene.
+  function seekHolder(view) {
+    return view.video?.closest(".video-js")?.querySelector(".vjs-progress-holder") || null;
+  }
+  function dropPin(view, id, act, time, duration, drop = true) {
+    const holder = seekHolder(view);
+    if (!holder || !(duration > 0)) return null;
+    holder.querySelectorAll(".auto-seek-mk-barpin").forEach((old) => { if (old.dataset.scene !== String(view.id)) old.remove(); });
+    const pin = document.createElement("i");
+    pin.className = `auto-seek-mk-barpin${drop && !reducedMotion() ? " is-dropping" : ""}`;
+    pin.dataset.scene = String(view.id);
+    if (id) pin.dataset.marker = String(id);
+    pin.style.left = `${((100 * time) / duration).toFixed(2)}%`;
+    pin.style.setProperty("--as-c", actColour(act));
+    pin.title = `${actLabel(act)} · ${formatTime(time)}`;
+    holder.appendChild(pin);
+    return pin;
+  }
+  function liftPins(view, ids = null) {
+    seekHolder(view)?.querySelectorAll(".auto-seek-mk-barpin").forEach((pin) => {
+      if (ids && !ids.includes(pin.dataset.marker)) return;
+      if (reducedMotion()) { pin.remove(); return; }
+      pin.classList.add("is-lifting");
+      pin.addEventListener("animationend", () => pin.remove(), { once: true });
+    });
+  }
+
+  // A dot from a row to the seek bar, where its pin drops.
+  function flyToBar(view, from, id, act, time, duration) {
+    const holder = seekHolder(view);
+    if (!holder || !from || reducedMotion() || !(duration > 0)) { dropPin(view, id, act, time, duration, false); return; }
+    const a = from.getBoundingClientRect();
+    const b = holder.getBoundingClientRect();
+    const x0 = a.left + a.width / 2;
+    const y0 = a.top + a.height / 2;
+    const x1 = b.left + (b.width * time) / duration;
+    const y1 = b.top + b.height / 2;
+    const dot = document.createElement("i");
+    dot.className = "auto-seek-mk-flyer";
+    dot.style.setProperty("--as-c", actColour(act));
+    dot.style.left = `${x0}px`;
+    dot.style.top = `${y0}px`;
+    document.body.appendChild(dot);
+    dot.animate([
+      { transform: "translate(-50%, -50%)" },
+      { transform: `translate(calc(${(x1 - x0) / 2}px - 50%), calc(${Math.min(y0, y1) - y0 - 60}px - 50%))`, offset: 0.45 },
+      { transform: `translate(calc(${x1 - x0}px - 50%), calc(${y1 - y0}px - 50%)) scale(0.6)` },
+    ], { duration: 520, easing: "cubic-bezier(0.4, 0, 0.2, 1)" }).onfinish = () => { dot.remove(); dropPin(view, id, act, time, duration); };
+  }
+
+  // A short burst of act-coloured sparks from an element.
+  function burst(element, colours) {
+    if (!element || reducedMotion()) return;
+    const box = element.getBoundingClientRect();
+    for (let k = 0; k < 14; k++) {
+      const spark = document.createElement("i");
+      spark.className = "auto-seek-mk-spark";
+      const angle = (k / 14) * Math.PI * 2;
+      const reach = 26 + Math.random() * 26;
+      spark.style.left = `${box.left + box.width / 2}px`;
+      spark.style.top = `${box.top + box.height / 2}px`;
+      spark.style.setProperty("--as-c", colours[k % colours.length] || "#ffb81f");
+      spark.style.setProperty("--as-dx", `${Math.cos(angle) * reach}px`);
+      spark.style.setProperty("--as-dy", `${Math.sin(angle) * reach}px`);
+      document.body.appendChild(spark);
+      spark.addEventListener("animationend", () => spark.remove(), { once: true });
+    }
+  }
+
+  function bump(element) {
+    if (!element || reducedMotion()) return;
+    element.classList.remove("is-bumped");
+    void element.offsetWidth; // restart the bump
+    element.classList.add("is-bumped");
+  }
+
+  // Add markers…: the server's list (it narrows each start with the model
+  // first), ticked as an unreviewed run would add them. Markers Auto Seek
+  // added before show as added, each with Remove.
+  async function openMarkers(view) {
+    const box = markBox(view, "markers", "Finding where each act starts, to the second…");
+    if (!box) return;
+    let answer;
+    try {
+      answer = await operation({ op: "markers", scene_id: view.id });
+    } catch (error) {
+      answer = { error: error.message };
+    }
+    if (!box.isConnected) return;
+    box.classList.remove("is-loading");
+    const markers = answer.markers || [];
+    if (answer.error || !markers.length) {
+      box.innerHTML = `<p class="auto-seek-mk-note">${escapeHtml(answer.error || "Nothing clear enough to mark in this scene.")}</p>` +
+        '<div class="auto-seek-mk-foot"><button type="button" class="auto-seek-mk-cancel">Close</button></div>';
+      box.querySelector(".auto-seek-mk-cancel").addEventListener("click", box.close);
+      return;
+    }
+    const duration = answer.duration || view.timelineDuration || 0;
+    const pct = (time) => ((100 * time) / (duration || 1)).toFixed(2);
+    const newTag = (tag) => (tag.id ? "" : ' <span class="auto-seek-mk-new">new tag</span>');
+    const off = (marker) => marker.added || marker.there || marker.doubt;
+    const why = (marker) => marker.added ? '<span class="auto-seek-mk-there is-added">added by Auto Seek</span>'
+      : marker.there ? '<span class="auto-seek-mk-there">already marked</span>'
+      : marker.doubt ? '<span class="auto-seek-mk-there" title="The model also found a finish near the end of the scene, which is the likelier one">mid-scene: the later finish is likelier</span>' : "";
+    box.innerHTML =
+      `<p class="auto-seek-mk-note">Untick any that are wrong. Slide over a picture to look through the marker; tap it to play from there. Saved markers carry the tag ${escapeHtml(AUTO_TAG)}.</p>` +
+      '<ul class="auto-seek-mk-list">' + markers.map((marker, k) =>
+        `<li class="auto-seek-mk-item${off(marker) ? " is-off" : ""}${marker.added ? " is-added" : ""}" data-k="${k}" style="--as-c:${actColour(marker.act)};--as-i:${Math.min(k, 14)}">` +
+        (marker.added
+          ? `<button type="button" class="auto-seek-mk-remove" data-k="${k}" title="Remove this marker" aria-label="Remove ${escapeHtml(actLabel(marker.act))} at ${formatTime(marker.from)}">×</button>`
+          : `<label class="auto-seek-mk-check"><input type="checkbox" data-k="${k}"${off(marker) ? "" : " checked"} aria-label="${escapeHtml(actLabel(marker.act))} at ${formatTime(marker.from)}"><span aria-hidden="true"></span></label>`) +
+        `<button type="button" class="auto-seek-mk-thumb" data-time="${marker.from}" title="Play from ${formatTime(marker.from)}"><i hidden><b></b></i><span class="auto-seek-mk-scrub"></span></button>` +
+        `<span class="auto-seek-mk-text"><span class="auto-seek-mk-act"><i></i>${escapeHtml(actLabel(marker.act))}</span>` +
+        `<span class="auto-seek-mk-sub"><span class="auto-seek-mk-time">${formatTime(marker.was ?? marker.from)}</span> · ${spanText(marker.to - marker.from)} · ` +
+        `<span class="auto-seek-mk-tag">${escapeHtml(marker.tag.name)}</span>${newTag(marker.tag)}` +
+        (marker.kind_tag ? ` + <span class="auto-seek-mk-tag">${escapeHtml(marker.kind_tag.name)}</span>${newTag(marker.kind_tag)}` : "") + ` ${why(marker)}</span></span>` +
+        `<span class="auto-seek-mk-where" aria-hidden="true"><i style="left:${pct(marker.from)}%;width:${Math.max(0.8, pct(marker.to - marker.from))}%"></i></span></li>`).join("") + "</ul>" +
+      '<div class="auto-seek-mk-foot"><button type="button" class="auto-seek-mk-save"><span class="auto-seek-mk-fill"></span><span class="auto-seek-mk-label"></span></button>' +
+      '<button type="button" class="auto-seek-mk-cancel">Cancel</button><span class="auto-seek-mk-result" aria-live="polite"></span></div>';
+    const items = [...box.querySelectorAll(".auto-seek-mk-item")];
+
+    // Lock on: each start on its lane in turn; a start the model moved
+    // ticks over to it.
+    (async () => {
+      for (const [k, marker] of markers.entries()) {
+        if (!box.isConnected) return;
+        lockOn(view, marker.act, marker.from, duration);
+        const moved = Math.round(marker.from - (marker.was ?? marker.from));
+        const time = items[k].querySelector(".auto-seek-mk-time");
+        if (moved) {
+          time.textContent = formatTime(marker.from);
+          if (!reducedMotion()) {
+            const nudge = document.createElement("span");
+            nudge.className = "auto-seek-mk-nudge";
+            nudge.textContent = `${moved > 0 ? "+" : "−"}${Math.abs(moved)} s`;
+            nudge.title = "Where the model narrowed the start down to";
+            time.after(nudge);
+            nudge.addEventListener("animationend", () => nudge.remove(), { once: true });
+          }
+        }
+        if (!reducedMotion()) await sleep(70);
+      }
+    })();
+
+    // The pictures: the exact frame a second in, cut by the server (top rows
+    // first; a sheen as each arrives); sliding over one looks through the
+    // marker on Stash's seek-bar sprite.
+    const THUMB = 40; // auto-seek.css: .auto-seek-mk-thumb height
+    const exact = new Map();
+    const showExact = (button) => {
+      const url = exact.get(button);
+      const thumb = button.firstElementChild;
+      if (!url || button.classList.contains("is-scrubbing")) return;
+      delete thumb.dataset.time;
+      delete thumb.dataset.cue;
+      showImage(thumb.firstElementChild, { url });
+      thumb.firstElementChild.style.transform = `scale(${THUMB / 90})`; // showImage draws it 160 × 90
+      thumb.style.width = `${Math.round((160 * THUMB) / 90)}px`;
+      thumb.hidden = false;
+      button.classList.add("has-image");
+    };
+    (async () => {
+      for (const [k, button] of [...box.querySelectorAll(".auto-seek-mk-thumb")].entries()) {
+        if (!box.isConnected) return;
+        const marker = markers[k];
+        const url = await exactFrame(view.id, Math.min(marker.from + 1, marker.to));
+        if (url) { exact.set(button, url); showExact(button); bump(button); }
+      }
+    })();
+    box.querySelectorAll(".auto-seek-mk-thumb").forEach((button, k) => {
+      const marker = markers[k];
+      const thumb = button.firstElementChild;
+      button.addEventListener("pointerdown", (event) => { button.dataset.downX = String(event.clientX); delete button.dataset.dragged; });
+      button.addEventListener("pointermove", (event) => {
+        if (button.dataset.downX && Math.abs(event.clientX - Number(button.dataset.downX)) > 6) button.dataset.dragged = "1";
+        const rect = button.getBoundingClientRect();
+        const f = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width));
+        button.style.setProperty("--as-f", f.toFixed(3));
+        button.classList.add("is-scrubbing");
+        spriteThumb(view, thumb, marker.from + f * (marker.to - marker.from), THUMB);
+      });
+      button.addEventListener("pointerleave", () => {
+        delete button.dataset.downX;
+        button.classList.remove("is-scrubbing");
+        if (exact.has(button)) showExact(button);
+        else spriteThumb(view, thumb, marker.from, THUMB);
+      });
+    });
+
+    // A row under the pointer (or focused) lights its stretch on the act's lane.
+    let ghost = null;
+    const clearGhost = () => { ghost?.remove(); ghost = null; };
+    box.addEventListener("auto-seek-close", clearGhost);
+    function showGhost(k) {
+      clearGhost();
+      const marker = markers[k];
+      const track = laneTrack(view, marker.act);
+      if (!track || !(duration > 0)) return;
+      ghost = document.createElement("i");
+      ghost.className = "auto-seek-mk-ghost";
+      ghost.style.setProperty("--as-c", actColour(marker.act));
+      ghost.style.left = `${pct(marker.from)}%`;
+      ghost.style.width = `${pct(Math.min(marker.to, duration) - marker.from)}%`;
+      track.appendChild(ghost);
+    }
+    const ghostFor = (event) => { const item = event.target.closest(".auto-seek-mk-item"); if (item) showGhost(Number(item.dataset.k)); };
+    box.addEventListener("pointerover", ghostFor);
+    box.addEventListener("focusin", ghostFor);
+    box.querySelector(".auto-seek-mk-list").addEventListener("pointerleave", clearGhost);
+
+    const save = box.querySelector(".auto-seek-mk-save");
+    const saveLabel = save.querySelector(".auto-seek-mk-label");
+    const result = box.querySelector(".auto-seek-mk-result");
+    const picked = () => markers.filter((_, k) => box.querySelector(`input[data-k="${k}"]`)?.checked);
+    let lastLabel = "";
+    const label = () => {
+      const n = picked().length;
+      const text = n ? `Add ${plural(n, "marker")}` : "Add markers";
+      if (text !== lastLabel && lastLabel) bump(save);
+      lastLabel = saveLabel.textContent = text;
+      save.disabled = !n;
+    };
+    label();
+    box.addEventListener("change", (event) => {
+      event.target.closest(".auto-seek-mk-item")?.classList.toggle("is-off", !event.target.checked);
+      label();
+    });
+    box.addEventListener("click", async (event) => {
+      const remove = event.target.closest(".auto-seek-mk-remove");
+      if (remove) {
+        const k = Number(remove.dataset.k);
+        remove.disabled = true;
+        try {
+          await operation({ op: "undo_markers", scene_id: view.id, marker_ids: [markers[k].added] });
+          liftPins(view, [String(markers[k].added)]);
+          const item = items[k];
+          item.classList.add("is-removed");
+          item.querySelector(".is-added").textContent = "removed; it won't come back";
+        } catch (error) {
+          remove.disabled = false;
+          result.textContent = `Couldn't remove it: ${error.message}`;
+        }
+        return;
+      }
+      const thumb = event.target.closest(".auto-seek-mk-thumb");
+      if (!thumb) return;
+      delete thumb.dataset.downX;
+      if (thumb.dataset.dragged) { delete thumb.dataset.dragged; return; } // that was a slide through it, not a tap
+      const time = Number(thumb.dataset.time);
+      seekPlayer(view, time);
+      view.userSeeked = true;
+      if (view.video.paused && !view.keepPaused) playVideo(view).catch(() => {});
+      followZoom(view, time);
+      glidePlayhead(view, time);
+    });
+    box.querySelector(".auto-seek-mk-cancel").addEventListener("click", box.close);
+
+    save.addEventListener("click", async () => {
+      const chosen = picked();
+      save.disabled = true;
+      box.classList.add("is-saving");
+      box.querySelectorAll("input").forEach((input) => { input.disabled = true; });
+      save.style.setProperty("--as-p", "0");
+      saveLabel.textContent = "Adding…";
+      let out;
+      try {
+        out = await operation({ op: "save_markers", scene_id: view.id, markers: chosen.map(({ act, from, to, kind }) => ({ act, from, to, kind })) });
+      } catch (error) {
+        box.classList.remove("is-saving");
+        box.classList.add("is-failed");
+        saveLabel.textContent = "Stopped";
+        result.textContent = `Couldn't add them: ${error.message}`;
+        return;
+      }
+      // Then the show: each row sends its marker to the seek bar.
+      const ids = out.markers || [];
+      for (const [n, marker] of chosen.entries()) {
+        if (!box.isConnected) break;
+        const item = items[markers.indexOf(marker)];
+        item.classList.add("is-saved");
+        flyToBar(view, item.querySelector(".auto-seek-mk-act i"), ids[n]?.[0], marker.act, marker.from, duration);
+        save.style.setProperty("--as-p", String((n + 1) / chosen.length));
+        saveLabel.textContent = `Adding… ${n + 1} / ${chosen.length}`;
+        if (!reducedMotion()) await sleep(120);
+      }
+      if (!reducedMotion()) await sleep(450);
+      box.classList.remove("is-saving");
+      box.classList.add("is-done");
+      saveLabel.textContent = `${plural(ids.length, "marker")} added`;
+      burst(save, [...new Set(chosen.map((marker) => actColour(marker.act)))]);
+      box.querySelector(".auto-seek-mk-cancel").textContent = "Close";
+      result.innerHTML = '<button type="button" class="auto-seek-mk-undo">Undo</button>';
+      result.querySelector(".auto-seek-mk-undo").addEventListener("click", async (event) => {
+        event.target.disabled = true;
+        try {
+          await operation({ op: "undo_markers", scene_id: view.id, marker_ids: ids.map(([id]) => id) });
+          liftPins(view, ids.map(([id]) => String(id)));
+          result.textContent = "Removed them. They won't come back.";
+          saveLabel.textContent = "Undone";
+        } catch (error) {
+          event.target.disabled = false;
+          result.textContent = `Couldn't undo: ${error.message}`;
+        }
+      });
+    });
+  }
+
+  // Tag scene…: a scene tag for each act with a marker, with how much of the
+  // scene its markers cover; saved tags stamp into the scene's row.
+  async function openTags(view) {
+    const box = markBox(view, "tags", "Looking at the acts…");
+    if (!box) return;
+    let answer;
+    try {
+      answer = await operation({ op: "markers", scene_id: view.id, narrow: false });
+    } catch (error) {
+      answer = { error: error.message };
+    }
+    if (!box.isConnected) return;
+    box.classList.remove("is-loading");
+    const tags = answer.tags || [];
+    if (answer.error || !tags.length) {
+      box.innerHTML = `<p class="auto-seek-mk-note">${escapeHtml(answer.error || "No act clear enough to tag this scene with.")}</p>` +
+        '<div class="auto-seek-mk-foot"><button type="button" class="auto-seek-mk-cancel">Close</button></div>';
+      box.querySelector(".auto-seek-mk-cancel").addEventListener("click", box.close);
+      return;
+    }
+    const duration = answer.duration || view.timelineDuration || 1;
+    box.innerHTML =
+      `<p class="auto-seek-mk-note">A tag for each act the scene clearly has; the bar is how much of the scene it fills. Tags added here are named in the scene's ${AUTO_FIELD} field.</p>` +
+      '<div class="auto-seek-mk-chips">' + tags.map((tag, k) =>
+        `<label class="auto-seek-mk-chip${tag.has ? " is-has" : ""}" style="--as-c:${actColour(tag.act)};--as-i:${Math.min(k, 14)}">` +
+        `<input type="checkbox" data-t="${k}"${tag.has ? " disabled" : " checked"}><span><b>${escapeHtml(tag.tag.name)}</b>` +
+        `${tag.tag.id ? "" : ' <span class="auto-seek-mk-new">new tag</span>'}<small>${tag.has ? "on the scene" : spanText(tag.cover)}</small>` +
+        `<span class="auto-seek-mk-cover"><i style="--as-w:${Math.max(4, Math.min(100, 100 * Math.sqrt(tag.cover / duration))).toFixed(1)}%"></i></span></span></label>`).join("") + "</div>" +
+      '<div class="auto-seek-mk-stamps"><span>On this scene</span></div>' +
+      '<div class="auto-seek-mk-foot"><button type="button" class="auto-seek-mk-save"><span class="auto-seek-mk-fill"></span><span class="auto-seek-mk-label"></span></button>' +
+      '<button type="button" class="auto-seek-mk-cancel">Cancel</button><span class="auto-seek-mk-result" aria-live="polite"></span></div>';
+    const stamps = box.querySelector(".auto-seek-mk-stamps");
+    for (const name of answer.scene_tags || []) {
+      const pill = document.createElement("span");
+      pill.className = "auto-seek-mk-stamp";
+      pill.textContent = name;
+      stamps.appendChild(pill);
+    }
+    requestAnimationFrame(() => box.classList.add("is-filled")); // the cover bars fill
+    const save = box.querySelector(".auto-seek-mk-save");
+    const saveLabel = save.querySelector(".auto-seek-mk-label");
+    const result = box.querySelector(".auto-seek-mk-result");
+    const picked = () => tags.filter((_, k) => box.querySelector(`input[data-t="${k}"]`).checked && !tags[k].has);
+    let lastLabel = "";
+    const label = () => {
+      const n = picked().length;
+      const text = n ? `Add ${plural(n, "tag")}` : "Add tags";
+      if (text !== lastLabel && lastLabel) bump(save);
+      lastLabel = saveLabel.textContent = text;
+      save.disabled = !n;
+    };
+    label();
+    box.addEventListener("change", label);
+    box.querySelector(".auto-seek-mk-cancel").addEventListener("click", box.close);
+    save.addEventListener("click", async () => {
+      const chosen = picked();
+      save.disabled = true;
+      box.querySelectorAll("input").forEach((input) => { input.disabled = true; });
+      saveLabel.textContent = "Adding…";
+      let out;
+      try {
+        out = await operation({ op: "save_markers", scene_id: view.id, tags: chosen.map((tag) => tag.act) });
+      } catch (error) {
+        saveLabel.textContent = "Stopped";
+        result.textContent = `Couldn't add them: ${error.message}`;
+        return;
+      }
+      const added = out.tags || [];
+      for (const tag of chosen) {
+        if (!box.isConnected) break;
+        const pill = document.createElement("span");
+        pill.className = `auto-seek-mk-stamp is-new${reducedMotion() ? "" : " is-stamping"}`;
+        pill.style.setProperty("--as-c", actColour(tag.act));
+        pill.textContent = tag.tag.name;
+        stamps.appendChild(pill);
+        box.querySelector(`input[data-t="${tags.indexOf(tag)}"]`).closest(".auto-seek-mk-chip").classList.add("is-has");
+        if (!reducedMotion()) await sleep(150);
+      }
+      box.classList.add("is-done");
+      saveLabel.textContent = `${plural(added.length, "tag")} added`;
+      box.querySelector(".auto-seek-mk-cancel").textContent = "Close";
+      result.innerHTML = '<button type="button" class="auto-seek-mk-undo">Undo</button>';
+      result.querySelector(".auto-seek-mk-undo").addEventListener("click", async (event) => {
+        event.target.disabled = true;
+        try {
+          await operation({ op: "undo_markers", scene_id: view.id, tags_only: true });
+          stamps.querySelectorAll(".is-new").forEach((pill) => pill.remove());
+          result.textContent = "Removed them. They won't come back.";
+          saveLabel.textContent = "Undone";
+        } catch (error) {
+          event.target.disabled = false;
+          result.textContent = `Couldn't undo: ${error.message}`;
+        }
+      });
+    });
+  }
+
+  // After a scan this page watched, when a setting or the Scenes page had
+  // Auto Seek add markers: they drop onto the seek bar left to right, and a
+  // note says what was added, with Review and Undo.
+  function showMarking(view, on) {
+    const top = view.timeline?.querySelector(".auto-seek-tl-top");
+    if (!top) return;
+    let note = top.querySelector(".auto-seek-mk-marking");
+    if (!on) { note?.remove(); return; }
+    if (note) return;
+    note = document.createElement("span");
+    note.className = "auto-seek-mk-marking";
+    note.innerHTML = '<span class="auto-seek-mk-spin" aria-hidden="true"></span>Adding markers…';
+    top.querySelector(".auto-seek-tl-head").after(note);
+  }
+
+  async function celebrateMarks(view, marks) {
+    showMarking(view, false);
+    const panel = view.timeline;
+    const markers = (marks?.markers || []).slice().sort((a, b) => a[2] - b[2]);
+    const tags = marks?.tags || [];
+    if (!panel || (!markers.length && !tags.length)) return;
+    const duration = view.timelineDuration || 0;
+    for (const [id, act, time] of markers) {
+      if (current !== view) return;
+      dropPin(view, id, act, time, duration);
+      lockOn(view, act, time, duration);
+      if (!reducedMotion()) await sleep(110);
+    }
+    panel.querySelector(".auto-seek-mk-toast")?.remove();
+    const toast = document.createElement("div");
+    toast.className = "auto-seek-mk-toast";
+    toast.setAttribute("role", "status");
+    const what = [markers.length ? plural(markers.length, "marker") : "", tags.length ? plural(tags.length, "scene tag") : ""].filter(Boolean).join(" and ");
+    toast.innerHTML = `<span>Auto Seek added <b>${escapeHtml(what)}</b></span>` +
+      (markers.length ? '<button type="button" class="auto-seek-mk-review">Review</button>' : "") +
+      '<button type="button" class="auto-seek-mk-undo">Undo</button><button type="button" class="auto-seek-mk-dismiss" aria-label="Dismiss">×</button>';
+    panel.querySelector(".auto-seek-tl-top").after(toast);
+    burst(toast.querySelector("b"), [...new Set(markers.map(([, act]) => actColour(act)))]);
+    toast.querySelector(".auto-seek-mk-review")?.addEventListener("click", () => { toast.remove(); openMarkers(view); });
+    toast.querySelector(".auto-seek-mk-dismiss").addEventListener("click", () => toast.remove());
+    toast.querySelector(".auto-seek-mk-undo").addEventListener("click", async (event) => {
+      event.target.disabled = true;
+      try {
+        await operation({ op: "undo_markers", scene_id: view.id });
+        liftPins(view);
+        toast.innerHTML = "<span>Removed them. This scene won't get them again.</span>";
+        setTimeout(() => toast.remove(), 4000);
+      } catch (error) {
+        event.target.disabled = false;
+      }
+    });
+  }
+
+  // ── Scenes page: mark the selected scenes ──────────────────────────────
+
+  // The scene list's selection, from its props (Stash's SceneList), for the
+  // ⋯ menu's Auto Seek items. Arguments pass through untouched.
+  let listSelection = null;
+  window.PluginApi?.patch?.before?.("SceneList", function (...args) {
+    if (args[0]?.selectedIds instanceof Set) listSelection = args[0].selectedIds;
+    return args;
+  });
+
+  // The ⋯ menu of a scene list: two items while scenes are selected.
+  document.addEventListener?.("click", (event) => {
+    if (!event.target.closest?.(".dropdown-toggle")) return;
+    setTimeout(() => {
+      const menu = document.querySelector(".scene-list-operations-dropdown.show");
+      if (!menu || menu.querySelector(".auto-seek-bulk-item") || !listSelection?.size) return;
+      const item = (text, action) => {
+        const link = document.createElement("a");
+        link.href = "#";
+        link.className = "dropdown-item bg-secondary text-white auto-seek-bulk-item";
+        link.textContent = text;
+        link.addEventListener("click", (click) => {
+          click.preventDefault();
+          menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+          document.body.click();
+          action([...listSelection]);
+        });
+        return link;
+      };
+      menu.appendChild(item("Auto Seek: add markers…", (ids) => bulkSheet(ids)));
+      menu.appendChild(item("Auto Seek: remove its markers", (ids) => bulkRemove(ids)));
+    }, 0);
+  }, true);
+
+  function sceneCards(ids) {
+    const cards = new Map();
+    for (const card of document.querySelectorAll(".scene-card")) {
+      const id = card.querySelector('a[href^="/scenes/"]')?.getAttribute("href").match(/^\/scenes\/(\d+)/)?.[1];
+      if (id && ids.includes(id)) cards.set(id, card);
+    }
+    return cards;
+  }
+
+  function bulkBar() {
+    document.querySelector(".auto-seek-bulk")?.remove();
+    const bar = document.createElement("div");
+    bar.className = "auto-seek-bulk";
+    bar.setAttribute("role", "dialog");
+    bar.setAttribute("aria-label", "Auto Seek markers");
+    document.body.appendChild(bar);
+    return bar;
+  }
+
+  async function bulkSheet(ids) {
+    const bar = bulkBar();
+    bar.innerHTML = '<p><span class="auto-seek-mk-spin" aria-hidden="true"></span>Checking the selected scenes…</p>';
+    let check;
+    try {
+      check = await operation({ op: "bulk_check", ids });
+    } catch (error) {
+      bar.innerHTML = `<p>Couldn't check them: ${escapeHtml(error.message)}</p><div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-close">Close</button></div>`;
+      bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+      return;
+    }
+    const unscanned = check.total - check.scanned;
+    bar.innerHTML =
+      `<h3>Add Auto Seek markers to ${plural(check.total, "scene")}</h3>` +
+      (check.timeline === false ? '<p>The whole-scene scan is off ("Don\'t scan whole scenes"); markers come from it.</p>' :
+        `<p>${check.scanned} scanned already.${unscanned ? ` ${unscanned} ${unscanned === 1 ? "needs" : "need"} a whole-scene scan first, a few minutes each in the background.` : ""}` +
+        `${check.marked ? ` ${check.marked} had their markers before and get no more.` : ""} Acts already marked, and a mid-scene finish when there is one near the end, are skipped.</p>`) +
+      '<div class="auto-seek-bulk-opts"><label><input type="checkbox" class="auto-seek-bulk-m" checked> Markers</label><label><input type="checkbox" class="auto-seek-bulk-t"> Scene tags</label></div>' +
+      '<div class="auto-seek-bulk-foot"><button type="button" class="btn btn-primary auto-seek-bulk-go">Start</button><button type="button" class="btn btn-secondary auto-seek-bulk-close">Cancel</button></div>';
+    bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+    const go = bar.querySelector(".auto-seek-bulk-go");
+    go.disabled = check.timeline === false;
+    bar.addEventListener("change", () => { go.disabled = check.timeline === false || !bar.querySelector(".auto-seek-bulk-m").checked && !bar.querySelector(".auto-seek-bulk-t").checked; });
+    go.addEventListener("click", () => runBulk(bar, ids, bar.querySelector(".auto-seek-bulk-m").checked, bar.querySelector(".auto-seek-bulk-t").checked));
+  }
+
+  async function runBulk(bar, ids, markers, tags) {
+    bar.innerHTML = '<p class="auto-seek-bulk-tally">Added <b class="auto-seek-bulk-n">0</b> markers · <span class="auto-seek-bulk-d">0</span> of ' +
+      `${ids.length} scenes</p><div class="auto-seek-bulk-track"><i></i></div><div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-close">Hide</button></div>`;
+    bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+    try {
+      await operation({ op: "bulk_markers", ids, markers, tags });
+    } catch (error) {
+      bar.querySelector("p").textContent = `Couldn't start: ${error.message}`;
+      return;
+    }
+    const seen = new Map();
+    let total = 0;
+    let tagTotal = 0;
+    while (true) {
+      let status;
+      try {
+        status = (await operation({ op: "bulk_status", ids })).scenes || {};
+      } catch (error) {
+        await sleep(5000);
+        continue;
+      }
+      const cards = sceneCards(ids);
+      let finished = 0;
+      for (const id of ids) {
+        const state = status[id] || { state: "none" };
+        const ended = state.state === "done" || state.state === "failed" || state.state === "none";
+        finished += ended;
+        const card = cards.get(id);
+        if (card) decorateCard(card, state, seen.get(id) !== state.state);
+        if (ended && !seen.has(`${id}:counted`)) {
+          seen.set(`${id}:counted`, true);
+          total += state.markers || 0;
+          tagTotal += state.tags || 0;
+          const n = bar.querySelector(".auto-seek-bulk-n");
+          if (n) { n.textContent = String(total); bump(n); }
+        }
+        seen.set(id, state.state);
+      }
+      const d = bar.querySelector(".auto-seek-bulk-d");
+      if (d) d.textContent = String(finished);
+      bar.querySelector(".auto-seek-bulk-track i")?.style.setProperty("--as-p", String(finished / ids.length));
+      if (finished >= ids.length) break;
+      await sleep(2500);
+    }
+    if (!bar.isConnected) return;
+    bar.classList.add("is-done");
+    bar.innerHTML = `<p class="auto-seek-bulk-tally">Added <b>${plural(total, "marker")}</b>${tagTotal ? ` and ${plural(tagTotal, "scene tag")}` : ""} to ${plural(ids.length, "scene")}.</p>` +
+      '<div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-undo">Undo all</button><button type="button" class="btn btn-secondary auto-seek-bulk-close">Close</button></div>';
+    burst(bar.querySelector("b"), ["#ffb81f", "#5b9dff", "#ff5fa2", "#b98cff", "#2dd4bf"]);
+    bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+    bar.querySelector(".auto-seek-bulk-undo").addEventListener("click", () => bulkRemove(ids, bar));
+  }
+
+  // A card's state while its scene is worked on: a ring while it scans, then
+  // its markers as ticks along the picture's bottom edge and a +N badge.
+  function decorateCard(card, state, changed) {
+    const preview = card.querySelector(".scene-card-preview") || card;
+    let layer = preview.querySelector(":scope > .auto-seek-bulk-card");
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.className = "auto-seek-bulk-card";
+      preview.appendChild(layer);
+    }
+    if (state.state === "queued" || state.state === "marking") {
+      if (changed) layer.innerHTML = `<span class="auto-seek-bulk-state">${state.state === "queued" ? "queued" : '<span class="auto-seek-mk-spin" aria-hidden="true"></span>marking'}</span>`;
+    } else if (state.state === "scanning") {
+      const ring = layer.querySelector(".auto-seek-bulk-ring") || (() => {
+        layer.innerHTML = '<span class="auto-seek-bulk-state"><svg class="auto-seek-bulk-ring" viewBox="0 0 34 34" aria-hidden="true"><circle cx="17" cy="17" r="13"/><circle cx="17" cy="17" r="13" class="is-done-part"/></svg></span>';
+        return layer.querySelector(".auto-seek-bulk-ring");
+      })();
+      ring.querySelector(".is-done-part").style.strokeDashoffset = String(82 * (1 - (state.done || 0)));
+    } else if (changed && (state.state === "done" || state.state === "failed")) {
+      const duration = state.duration || 1;
+      layer.innerHTML = `<span class="auto-seek-bulk-strip">${(state.marks || []).map(([act, time], k) =>
+        `<i style="left:${((100 * time) / duration).toFixed(2)}%;--as-c:${actColour(act)};--as-i:${k}"></i>`).join("")}</span>` +
+        (state.state === "failed" ? `<span class="auto-seek-bulk-badge is-failed" title="${escapeHtml(state.error || "")}">!</span>`
+          : state.markers || state.tags ? `<span class="auto-seek-bulk-badge">+${state.markers || 0}</span>`
+          : `<span class="auto-seek-bulk-badge is-none" title="${escapeHtml(state.skipped || "nothing clear enough")}">0</span>`);
+    }
+  }
+
+  async function bulkRemove(ids, bar = bulkBar()) {
+    bar.innerHTML = `<p><span class="auto-seek-mk-spin" aria-hidden="true"></span>Removing Auto Seek's markers from ${plural(ids.length, "scene")}…</p>`;
+    try {
+      const out = await operation({ op: "undo_markers", ids });
+      bar.innerHTML = `<p>Removed ${plural(out.markers, "marker")} and ${plural(out.tags, "scene tag")}. These scenes won't get them again.</p>` +
+        '<div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-close">Close</button></div>';
+      sceneCards(ids).forEach((card) => card.querySelector(".auto-seek-bulk-card")?.remove());
+    } catch (error) {
+      bar.innerHTML = `<p>Couldn't remove them: ${escapeHtml(error.message)}</p><div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-close">Close</button></div>`;
+    }
+    bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+  }
+
   function ensureTimeline(view) {
     if (view.timeline?.isConnected) return view.timeline;
     const wrapper = view.video.closest(".video-wrapper");
@@ -1356,7 +2108,9 @@
       '<div class="auto-seek-tl-top"><button type="button" class="auto-seek-tl-head">' +
       '<span class="auto-seek-tl-title">Acts</span> <span class="auto-seek-tl-status"></span>' +
       '<span class="auto-seek-tl-found" hidden></span><span class="auto-seek-tl-now" hidden>Now: <b></b></span>' +
-      '<span class="auto-seek-tl-chevron" aria-hidden="true">▾</span></button>' + ZOOM_HTML + '</div>' +
+      '<span class="auto-seek-tl-chevron" aria-hidden="true">▾</span></button>' + ZOOM_HTML +
+      '<button type="button" class="auto-seek-tl-addmk" hidden>Add markers…</button>' +
+      '<button type="button" class="auto-seek-tl-addmk auto-seek-tl-addtag" hidden>Tag scene…</button></div>' +
       '<div class="auto-seek-tl-body"><div class="auto-seek-tl-rows"></div>' +
       '<button type="button" class="auto-seek-tl-more" hidden></button>' +
       '<span class="auto-seek-tl-scanline" hidden><i class="auto-seek-tl-scanthumb" hidden><b></b></i></span><span class="auto-seek-tl-playhead" hidden></span><span class="auto-seek-tl-cross" hidden></span>' +
@@ -1376,6 +2130,8 @@
       if (view.tl) revealUpTo(view, view.tl.shown);
       else if (view.timelineAnswer) paintTimeline(view, view.timelineAnswer);
     });
+    panel.querySelector(".auto-seek-tl-addmk:not(.auto-seek-tl-addtag)").addEventListener("click", () => openMarkers(view));
+    panel.querySelector(".auto-seek-tl-addtag").addEventListener("click", () => openTags(view));
     const rows = panel.querySelector(".auto-seek-tl-rows");
     attachZoom(view, panel);
     // A tap on a lane plays from there; on an act's name, from the act's next
@@ -1468,6 +2224,9 @@
     return {
       sceneId: view.id,
       video: view.video,
+      // The scene time from Stash's player: a converted stream restarts the
+      // <video> element's own clock at every seek.
+      get time() { return timeOf(view); },
       get panel() { return view.timeline; },
       get active() { return current === view; },
       get duration() { return view.timelineDuration; },
@@ -1558,7 +2317,7 @@
     const spacing = view.timelineAnswer?.spacing || view.tl?.spacing || 10;
     const limit = view.tl?.cursor ?? Infinity;
     const points = (view.timelineFrames || []).filter(([at]) => at <= limit).map(([at, scores]) => [at, scores[j] / 100]);
-    const run = hitRuns(points, view.timelineThreshold ?? 0.8, spacing, duration).find(([from, to]) => time >= from - spacing && time < to);
+    const run = [...hitRuns(points, view.timelineThreshold ?? 0.8, spacing, duration), ...extraRuns(view, act)].find(([from, to]) => time >= from - spacing && time < to);
     const [from, to] = run || [time, time + spacing];
     track.querySelector(".auto-seek-tl-lit")?.remove();
     const lit = document.createElement("i");
@@ -1614,7 +2373,7 @@
     const duration = view.timelineDuration;
     if (!box || !(duration > 0)) return;
     const answer = view.timelineAnswer || view.tl || {};
-    const segments = chapters(frames, view.timelineActs || [], answer.threshold ?? 0.8, answer.spacing || 10, duration);
+    const segments = chapters(frames, view.timelineActs || [], answer.threshold ?? 0.8, answer.spacing || 10, duration, 0.5, view.timelineExtra || []);
     box.innerHTML = segments.map(({ act, from, to }) => {
       const width = (100 * (Math.min(to, duration) - from)) / duration;
       return `<button type="button" class="auto-seek-tl-chapter" data-act="${act}" data-from="${from}" data-to="${to}" ` +
@@ -1897,7 +2656,7 @@
     const j = view.timelineActs?.indexOf(act) ?? -1;
     const spacing = view.timelineAnswer?.spacing || view.tl?.spacing || 10;
     const points = j > 0 ? (view.timelineFrames || []).map(([at, scores]) => [at, scores[j] / 100]) : [];
-    const run = hitRuns(points, view.timelineThreshold ?? 0.8, spacing, view.timelineDuration || Infinity).find(([from, to]) => time >= from - spacing && time <= to + spacing);
+    const run = [...hitRuns(points, view.timelineThreshold ?? 0.8, spacing, view.timelineDuration || Infinity), ...extraRuns(view, act)].find(([from, to]) => time >= from - spacing && time <= to + spacing);
     if (run) {
       const pad = Math.max(2 * spacing, (run[1] - run[0]) * 0.25);
       animateZoom(view, run[0] - pad, run[1] + pad);
@@ -2379,6 +3138,7 @@
     view.timelineActs = answer.acts;
     view.timelineThreshold = answer.threshold ?? 0.8;
     view.timelineFrames = (answer.frames || []).filter(([, scores]) => scores).sort((a, b) => a[0] - b[0]);
+    view.timelineExtra = answer.extra || [];
     const spacing = answer.spacing || 10;
     const now = performance.now();
     const done = answer.state === "done" || answer.state === "failed";
@@ -2428,8 +3188,9 @@
   // A lane drawn twice: one bar per frame, a frame step wide, at its score
   // (shown zoomed in, and while scanning), and for the whole scene a faint
   // curve of the scores below the line with a solid block wherever the act
-  // clearly is (see hitRuns), so a row reads at a glance.
-  function laneSvg(points, duration, threshold, spacing) {
+  // clearly is (see hitRuns), so a row reads at a glance, and a thin tick
+  // for each sure frame no block covers (too brief for one, but there).
+  function laneSvg(points, duration, threshold, spacing, extra = []) {
     const x = (time) => ((1000 * time) / duration).toFixed(1);
     const width = Math.max(0.2, (1000 * spacing) / duration);
     const bars = points.map(([time, score]) => {
@@ -2439,10 +3200,30 @@
     const curve = points.length
       ? `<path d="M${x(points[0][0])} 10${points.map(([time, score]) => `L${x(time + spacing / 2)} ${(10 - 9.4 * Math.min(score, threshold)).toFixed(2)}`).join("")}L${x(points[points.length - 1][0] + spacing)} 10Z"/>`
       : "";
-    const blocks = hitRuns(points, threshold, spacing, duration)
+    const runs = [...hitRuns(points, threshold, spacing, duration), ...extra];
+    const blocks = runs
       .map(([from, to]) => `<rect class="block" x="${x(from)}" y="1" width="${Math.max(1.5, (1000 * (to - from)) / duration).toFixed(1)}" height="8"/>`);
+    const ticks = points.filter(([time, score]) => score >= threshold && !runs.some(([from, to]) => time >= from && time < to))
+      .map(([time]) => `<rect class="tick" x="${x(time)}" y="2" width="${Math.max(1, width).toFixed(2)}" height="6"/>`);
     return `<svg viewBox="0 0 1000 10" preserveAspectRatio="none" aria-hidden="true">` +
-      `<g class="auto-seek-tl-bars">${bars.join("")}</g><g class="auto-seek-tl-overview">${curve}${blocks.join("")}</g></svg>`;
+      `<g class="auto-seek-tl-bars">${bars.join("")}</g><g class="auto-seek-tl-overview">${curve}${ticks.join("")}${blocks.join("")}</g></svg>`;
+  }
+
+  // Which finish each cum shot block most likely is (the one scoring most
+  // over its frames, as its marker's second tag), as labels on the lane.
+  function finishKinds(view, row, duration, threshold, spacing) {
+    const finish = view.timelineAnswer?.finish;
+    if (row.name !== "cumshot" || !finish?.frames?.length) return "";
+    const runs = [...hitRuns(row.points, threshold, spacing, duration), ...extraRuns(view, row.name)];
+    return runs.map(([from, to]) => {
+      const inside = finish.frames.filter(([time]) => time >= from && time < to);
+      const sums = finish.acts.map((_, j) => (inside.length ? inside : finish.frames).reduce((sum, [, s]) => sum + s[j], 0));
+      const kind = finish.acts[sums.indexOf(Math.max(...sums))];
+      const label = ACT_LABELS.get(kind) || kind;
+      const late = from / duration > 0.75;  // near the end: the label sits before the block
+      const at = (100 * (late ? from : to)) / duration;
+      return `<span class="auto-seek-tl-kind${late ? " is-before" : ""}" style="left:${at.toFixed(2)}%;--as-k:${actColour(kind)}" title="Most likely: ${escapeHtml(label)}">${escapeHtml(label)}</span>`;
+    }).join("");
   }
 
   function paintTimeline(view, answer) {
@@ -2452,11 +3233,12 @@
     view.timelineActs = answer.acts;
     view.timelineThreshold = answer.threshold ?? 0.8;
     view.timelineFrames = (answer.frames || []).filter(([, scores]) => scores).sort((a, b) => a[0] - b[0]);
-    const rows = timelineRows(answer);
-    view.timelineRows = rows;
+    view.timelineExtra = answer.extra || [];
     // The scene's length from the player when the server has none yet, so
     // the lanes keep one scale from the first frame on.
     view.timelineDuration = answer.duration || view.duration || durationOf(view);
+    const rows = timelineRows(answer, TL_FLOOR, answer.threshold ?? 0.8, answer.spacing || 10, view.timelineDuration || Infinity);
+    view.timelineRows = rows;
     const found = rows.filter((row) => row.first != null);
     const unsure = rows.length - found.length;
     const scanning = answer.state === "scanning" || answer.state === "queued";
@@ -2469,6 +3251,7 @@
     }[answer.state] || "";
     panel.classList.toggle("is-scanning", scanning);
     panel.querySelector(".auto-seek-tl-found").hidden = true;
+    panel.querySelectorAll(".auto-seek-tl-addmk").forEach((button) => { button.hidden = answer.state !== "done" || !rows.length; });
     const more = panel.querySelector(".auto-seek-tl-more");
     more.hidden = !unsure;
     more.textContent = panel.classList.contains("shows-more") ? "Show fewer" : `Show ${unsure} more (no clear start)`;
@@ -2484,7 +3267,7 @@
         return `<div class="auto-seek-tl-row${sure ? "" : " is-unsure"}" data-act="${row.name}"${sure ? ` data-first="${row.first}"` : ""}` +
           `${stops.length > 1 ? ` data-stops="${stops.join(",")}"` : ""} style="--as-c:${actColour(row.name)};--as-i:${k}">` +
           nameButton(row.label, sure ? row.first : row.peakAt, sure, row.peak, stops.length) +
-          `<div class="auto-seek-tl-lane" data-act="${row.name}"><div class="auto-seek-tl-track">${laneSvg(row.points, duration, answer.threshold ?? 0.8, answer.spacing || 10)}${mark}</div></div></div>`;
+          `<div class="auto-seek-tl-lane" data-act="${row.name}"><div class="auto-seek-tl-track">${laneSvg(row.points, duration, answer.threshold ?? 0.8, answer.spacing || 10, extraRuns(view, row.name))}${finishKinds(view, row, duration, answer.threshold ?? 0.8, answer.spacing || 10)}${mark}</div></div></div>`;
       }).join("");
     }
     paintChapters(view, view.timelineFrames);
@@ -2512,9 +3295,18 @@
           showAsk(view, "timeline");
           break;
         }
-        if (answer.state === "scanning" || view.tl) followScan(view, answer);
-        else paintTimeline(view, answer);
-        if (answer.state === "done" || answer.state === "failed") break;
+        // Done, but Auto Seek is about to add markers: wait for them
+        // without painting the timeline again.
+        const shown = answer.state === "done" && view.timelineAnswer?.state === "done" && !view.tl;
+        if (!shown) {
+          if (answer.state === "scanning" || view.tl) followScan(view, answer);
+          else paintTimeline(view, answer);
+        }
+        if (answer.marking) { view.sawMarking = true; showMarking(view, true); }
+        if (answer.state === "failed" || (answer.state === "done" && !answer.marking)) {
+          if (view.sawMarking) { view.sawMarking = false; celebrateMarks(view, answer.marks); }
+          break;
+        }
         await sleep(TIMELINE_POLL_MS);
       }
       view.timelineWatching = false;

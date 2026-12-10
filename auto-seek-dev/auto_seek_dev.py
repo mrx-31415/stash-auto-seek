@@ -46,7 +46,9 @@ def load_auto_seek():
 
 def review_act(main, args: dict) -> dict:
     scene_id, act = str(args["scene_id"]), str(args["act"])
-    if act not in main.ACTS[1:]:
+    # "cumshot": the timeline's one lane for the four finishes; a yes there
+    # says one of them is here (training reads it as one-of).
+    if act not in main.ACTS[1:] and act != getattr(main, "CUMSHOT", None):
         raise ValueError(f"unknown act: {act!r}")
     t = round(float(args["t"]), 2)
     verdict = args.get("verdict")
@@ -61,7 +63,7 @@ def review_act(main, args: dict) -> dict:
             row = main.load_timeline(scene_id) or {}
             near = min(row.get("frames", []), key=lambda frame: abs(frame[0] - t), default=None)
             acts = near[1] if near and near[1] and abs(near[0] - t) <= NEAR_S else None
-            score = acts[main.ACTS.index(act)] if acts else None
+            score = main.act_score(act, acts) if acts else None
             connection.execute(
                 "INSERT OR REPLACE INTO act_review VALUES (?, ?, ?, ?, ?, ?, ?)",
                 (

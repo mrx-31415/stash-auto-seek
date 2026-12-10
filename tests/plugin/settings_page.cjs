@@ -29,13 +29,17 @@ assert.equal(find("").length, ACT_GROUPS.flatMap((group) => group.acts).length);
 
 // The patch: only Auto Seek's own panel changes; everything else passes on.
 let patched = null;
+let listBefore = null;
 const calls = [];
 const window = {
   PluginApi: {
     React: { Fragment: "Fragment", createElement: (type, props, ...children) => ({ type, props, children }) },
     libraries: { ReactSelect: { default: "Select" } },
     hooks: { useSettings: () => ({}) },
-    patch: { instead: (name, fn) => { assert.equal(name, "PluginSettings"); patched = fn; } },
+    patch: {
+      instead: (name, fn) => { assert.equal(name, "PluginSettings"); patched = fn; },
+      before: (name, fn) => { assert.equal(name, "SceneList"); listBefore = fn; },
+    },
   },
 };
 const page = {
@@ -66,6 +70,18 @@ for (const extra of [[], ["legacy context"]]) {
   assert.equal(calls[0].self, renderer);
   assert.deepEqual(plain(calls[0].args[0].settings.map((s) => s.name)), ["leadIn"]);
   assert.deepEqual(calls[0].args.slice(1), extra);
+}
+
+// The scene list patch only reads the selection: every argument (one or
+// more, whatever they are) passes on unchanged, in the same array.
+{
+  const selected = new Set(["3", "5"]);
+  for (const args of [[{ selectedIds: selected, scenes: [] }], [{ selectedIds: selected }, { extra: 1 }, "more"], [null], [undefined, 2], []]) {
+    const copy = [...args];
+    const out = listBefore.apply({ self: true }, args);
+    assert.equal(out.length, copy.length);
+    copy.forEach((arg, k) => assert.equal(out[k], arg));
+  }
 }
 
 // Without the hooks it needs (an older Stash), Stash's own fields stay.

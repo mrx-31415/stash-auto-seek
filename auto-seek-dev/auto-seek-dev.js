@@ -159,7 +159,7 @@
   // second takes the mark back.
   async function judgeHere(state, act, verdict) {
     const { api } = state;
-    const time = Math.round(api.video.currentTime * 100) / 100;
+    const time = Math.round((api.time ?? api.video.currentTime) * 100) / 100;
     const same = [...state.reviews].find(([key, value]) => {
       const at = Number(key.slice(key.lastIndexOf("|") + 1));
       return key.startsWith(`${act}|`) && value === verdict && Math.abs(at - time) <= 1;
@@ -196,6 +196,10 @@
     }).sort((a, b) => a.time - b.time || a.act.localeCompare(b.act));
   }
 
+  // The lane an act shows on: the four finishes share the Cumshot lane.
+  const FINISHES = ["facial", "in mouth", "on body", "creampie"];
+  const laneOf = (act) => (FINISHES.includes(act) ? "cumshot" : act);
+
   // A dot on the lane for each mark (red: wrong, green: right), then the grid.
   function paintReviews(state) {
     const { api } = state;
@@ -203,7 +207,7 @@
     if (!panel || !api.duration) return;
     panel.querySelectorAll(".auto-seek-tl-dot").forEach((dot) => dot.remove());
     for (const mark of marksOf(state)) {
-      const lane = panel.querySelector(`.auto-seek-tl-lane[data-act="${CSS.escape(mark.act)}"]`);
+      const lane = panel.querySelector(`.auto-seek-tl-lane[data-act="${CSS.escape(laneOf(mark.act))}"]`);
       if (!lane) continue;
       const dot = document.createElement("i");
       dot.className = `auto-seek-tl-dot ${mark.verdict ? "yes" : "no"}`;
@@ -304,9 +308,9 @@
     // The current spot's act stands out (and shows even when it is one of
     // the acts without a clear start, which are otherwise folded away).
     panel.querySelectorAll(".auto-seek-tl-row.is-spot").forEach((row) => row.classList.remove("is-spot"));
-    if (state.spot) panel.querySelector(`.auto-seek-tl-row[data-act="${CSS.escape(state.spot.act)}"]`)?.classList.add("is-spot");
+    if (state.spot) panel.querySelector(`.auto-seek-tl-row[data-act="${CSS.escape(laneOf(state.spot.act))}"]`)?.classList.add("is-spot");
     for (const spot of state.spots) {
-      const lane = panel.querySelector(`.auto-seek-tl-lane[data-act="${CSS.escape(spot.act)}"]`);
+      const lane = panel.querySelector(`.auto-seek-tl-lane[data-act="${CSS.escape(laneOf(spot.act))}"]`);
       if (!lane) continue;
       const ring = document.createElement("i");
       ring.className = `auto-seek-dev-spot${spot.done ? " is-done" : ""}${spot === state.spot ? " is-current" : ""}`;
@@ -350,7 +354,7 @@
     const spot = state.spot;
     if (!spot || state.marking) return;
     state.marking = true;
-    const at = Math.round(state.api.video.currentTime * 100) / 100;
+    const at = Math.round((state.api.time ?? state.api.video.currentTime) * 100) / 100;
     flashCard(state, verdict, `${verdict ? "✓" : "✗"} ${state.api.actLabel(spot.act)}`);
     saveMark(state, spot.act, at, verdict).then(() => {
       // Long enough to see the answer land, then on to the next spot.
@@ -501,7 +505,7 @@
     const { api } = state;
     const open = state.spots.filter((spot) => !spot.done).sort((a, b) => a.t - b.t);
     if (!open.length) { api.toast("No spots left in this scene"); return; }
-    const after = api.video.currentTime + 0.5;
+    const after = (api.time ?? api.video.currentTime) + 0.5;
     const spot = open.find((item) => item.t > after) || open[0];
     state.spot = spot;
     if (!state.reviewing) setReviewing(state, true);
