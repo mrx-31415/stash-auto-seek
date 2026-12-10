@@ -240,6 +240,50 @@ def test_marks_show_as_frames_below_the_timeline(
     assert errors == []
 
 
+def test_a_cum_shot_yes_can_say_which_finish(page, base_url, marked, dev_operation, errors) -> None:
+    # The finishes share one Cumshot lane; after a ✓ there, picking a kind is optional.
+    def handle(route: Route) -> None:
+        if '"op":"timeline"' in (route.request.post_data or "").replace(" ", ""):
+            frames = [[t, [80, 0, 95 if t >= 20 else 0]] for t in range(0, 40, 5)]
+            body = {"state": "done", "acts": ["nothing yet", "kissing", "cumshot"], "frames": frames,
+                    "firsts": {"cumshot": 20}, "duration": marked["duration"], "threshold": 0.8, "spacing": 5,
+                    "scanned": 8, "planned": 8}  # fmt: skip
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"data": {"runPluginOperation": body}}))
+        else:
+            route.continue_()
+
+    page.route("**/graphql", handle)
+    open_scene(page, base_url, marked)
+    page.locator(".video-js video").evaluate("video => { video.muted = true; video.pause(); }")
+    row = page.locator(".auto-seek-tl-row[data-act='cumshot']")
+    expect(row).to_be_visible(timeout=30_000)
+    page.locator(".auto-seek-tl-review").click()
+    page.locator(".video-js video").evaluate("video => { video.currentTime = 25; }")
+    page.wait_for_timeout(300)
+    yes = row.locator(".auto-seek-tl-judge button[data-verdict='1']")
+    yes.click()
+    kinds = row.locator(".auto-seek-tl-kinds button")
+    expect(kinds).to_have_count(4)
+    page.wait_for_timeout(500)
+    assert [r[1:3] for r in dev_operation(op="reviews", scene_id=marked["id"])["reviews"]] == [["cumshot", 1]]
+    page.keyboard.press("2")  # in mouth
+    expect(kinds).to_have_count(0)
+    expect(page.locator(".auto-seek-toast").first).to_contain_text("✓ Cum in mouth")
+    page.wait_for_timeout(500)
+    assert [r[1:3] for r in dev_operation(op="reviews", scene_id=marked["id"])["reviews"]] == [["in mouth", 1]]
+    # Left alone, the picker goes and the mark stays a plain cum shot.
+    page.locator(".video-js video").evaluate("video => { video.currentTime = 32; }")
+    page.wait_for_timeout(300)
+    yes.click()
+    expect(kinds).to_have_count(4)
+    expect(kinds).to_have_count(0, timeout=12_000)
+    reviews = dev_operation(op="reviews", scene_id=marked["id"])["reviews"]
+    assert sorted(r[1] for r in reviews) == ["cumshot", "in mouth"]
+    for t, act, _ in reviews:
+        dev_operation(op="review", scene_id=marked["id"], t=t, act=act, verdict=None)
+    assert errors == []
+
+
 QUEUE = "/root/.stash/plugins/auto-seek-dev/data/review_queue.json"
 # A one-finger swipe of `dx` pixels across `element`, as pointer events.
 SWIPE = """(element, dx) => {

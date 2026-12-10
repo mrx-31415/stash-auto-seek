@@ -112,6 +112,8 @@
     marks.addEventListener("toggle", () => { store(MARKS_CLOSED_KEY, !marks.open); loadMarkFrames(state); });
     marks.querySelector(".auto-seek-tl-marks-grid").addEventListener("click", (event) => onMarkCard(state, event));
     panel.querySelector(".auto-seek-tl-rows").addEventListener("click", (event) => {
+      const kind = event.target.closest(".auto-seek-tl-kinds button");
+      if (kind && state.api.active) { event.stopPropagation(); setKind(state, kind.dataset.kind); return; }
       const judge = event.target.closest(".auto-seek-tl-judge button");
       if (!judge || !state.api.active) return;
       event.stopPropagation();
@@ -168,7 +170,40 @@
     const next = same ? null : verdict;
     await saveMark(state, act, at, next);
     const what = `${api.actLabel(act)} at ${api.formatTime(at)}`;
+    if (act === "cumshot" && next === 1) showKinds(state, at); else hideKinds(state);
     api.toast(next == null ? `Mark taken back: ${what}` : `${next ? "✓" : "✗"} ${what}`, () => saveMark(state, act, at, next == null ? verdict : null));
+  }
+
+  // After a ✓ on the Cumshot lane, an optional pick of which finish it is
+  // (buttons beside the ✓, or keys 1–4) for a few seconds. Picking one turns
+  // the mark into that act; leaving it keeps "cumshot" (one of the four).
+  const KIND_KEYS = ["facial", "in mouth", "on body", "creampie"];  // keys 1–4
+  function showKinds(state, at) {
+    hideKinds(state);
+    const judge = state.api.panel?.querySelector('.auto-seek-tl-row[data-act="cumshot"] .auto-seek-tl-judge');
+    if (!judge) return;
+    const box = document.createElement("span");
+    box.className = "auto-seek-tl-kinds";
+    const short = { "facial": "Face", "in mouth": "Mouth", "on body": "Body", "creampie": "Cream" };
+    box.innerHTML = KIND_KEYS.map((kind, i) => `<button type="button" data-kind="${kind}" title="${state.api.actLabel(kind)} (key ${i + 1}); optional">` +
+      `${i + 1} <span class="is-long">${state.api.actLabel(kind)}</span><span class="is-short">${short[kind]}</span></button>`).join("");
+    judge.appendChild(box);
+    state.kindAt = at;
+    state.kindTimer = setTimeout(() => hideKinds(state), 8000);
+  }
+  function hideKinds(state) {
+    clearTimeout(state.kindTimer);
+    state.kindAt = null;
+    state.api.panel?.querySelectorAll(".auto-seek-tl-kinds").forEach((box) => box.remove());
+  }
+  async function setKind(state, kind) {
+    const at = state.kindAt;
+    hideKinds(state);
+    if (at == null) return;
+    await saveMark(state, "cumshot", at, null);
+    await saveMark(state, kind, at, 1);
+    const what = `${state.api.actLabel(kind)} at ${state.api.formatTime(at)}`;
+    state.api.toast(`✓ ${what}`, async () => { await saveMark(state, kind, at, null); await saveMark(state, "cumshot", at, 1); });
   }
 
   // Set (1 right, 0 wrong) or take back (null) one mark, on the page at once
@@ -591,7 +626,8 @@
     if (!state?.reviewing || !state.api.active || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest?.("input, textarea, select, [contenteditable='true']")) return;
     const key = event.key.toLowerCase();
-    if (key === "n") nextSpot(state);
+    if (state.kindAt != null && ["1", "2", "3", "4"].includes(key)) setKind(state, KIND_KEYS[Number(key) - 1]);
+    else if (key === "n") nextSpot(state);
     else if ((key === "y" || key === "x") && state.spot) {
       markSpot(state, key === "y" ? 1 : 0);
     } else return;

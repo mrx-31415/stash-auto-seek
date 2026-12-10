@@ -37,6 +37,42 @@
 .auto-seek-tl-judge button[data-verdict="0"]:hover { background: rgba(255, 59, 48, 0.4); }
 .auto-seek-tl-judge button[data-verdict="1"]:hover { background: rgba(76, 217, 100, 0.35); }
 
+/* After a ✓ on the Cumshot lane: which finish, if you want to say. It floats
+   over the lane so the rows don't shift. */
+.auto-seek-tl-judge { position: relative; }
+.auto-seek-tl-kinds {
+  position: absolute;
+  z-index: 6;
+  top: 50%;
+  left: calc(100% + 4px);
+  transform: translateY(-50%);
+  display: flex;
+  gap: 3px;
+  padding: 2px;
+  border-radius: 4px;
+  background: rgba(10, 14, 16, 0.92);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
+}
+.auto-seek-tl-judge .auto-seek-tl-kinds button {
+  width: auto;
+  height: 1.15rem;
+  padding: 0 0.4rem;
+  border: 1px solid rgba(185, 140, 255, 0.6);
+  border-radius: 3px;
+  background: rgba(185, 140, 255, 0.15);
+  color: inherit;
+  font-size: 0.7rem;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.auto-seek-tl-kinds .is-short { display: none; }
+@media (max-width: 600px) {
+  .auto-seek-tl-kinds .is-long { display: none; }
+  .auto-seek-tl-kinds .is-short { display: inline; }
+}
+.auto-seek-tl-judge .auto-seek-tl-kinds button:hover { background: rgba(185, 140, 255, 0.4); }
+
 .auto-seek-tl-dot {
   position: absolute;
   top: 50%;
