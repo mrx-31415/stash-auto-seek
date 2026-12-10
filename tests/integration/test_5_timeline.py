@@ -83,12 +83,12 @@ def test_the_name_steps_through_the_act(page, base_url, timeline, errors) -> Non
     open_timeline(page, base_url, timeline)
     video = page.locator(".video-js video")
     name = page.locator(".auto-seek-tl-row[data-act='kissing'] .auto-seek-tl-name")
-    # Where it starts (5 s, standing for the first stretch), the next
-    # stretch's peak (30 s), then round to the start again.
+    # Where it starts (10 s, the first sure frame of the first stretch), the
+    # next stretch's peak (30 s), then round to the start again.
     for expected, text in (
-        (5, "Kissing 1/2 · 0:05"),
+        (10, "Kissing 1/2 · 0:10"),
         (30, "Kissing 2/2 · 0:30"),
-        (5, "(back to the first)"),
+        (10, "(back to the first)"),
     ):
         name.click()
         expect(page.locator(".auto-seek-toast").first).to_contain_text(text)
@@ -206,7 +206,7 @@ def test_marks_show_as_frames_below_the_timeline(
     marks = page.locator(".auto-seek-tl-marks")
     expect(marks).to_be_hidden()  # none yet
     name = page.locator(".auto-seek-tl-row[data-act='kissing'] .auto-seek-tl-name")
-    name.click()  # to 5 s
+    name.click()  # to 10 s
     page.locator(
         ".auto-seek-tl-row[data-act='kissing'] .auto-seek-tl-judge button[data-verdict='1']"
     ).click()
@@ -219,19 +219,19 @@ def test_marks_show_as_frames_below_the_timeline(
     cards = marks.locator(".auto-seek-mark-card")
     expect(cards).to_have_count(2)
     expect(cards.nth(0).locator("figcaption")).to_have_text("✓ Kissing")
-    expect(cards.nth(0).locator(".auto-seek-mark-time")).to_have_text("0:05")
+    expect(cards.nth(0).locator(".auto-seek-mark-time")).to_have_text("0:10")
     expect(cards.nth(1)).to_have_class("auto-seek-mark-card no")
     # The exact frame, cut by the server.
     expect(cards.nth(0).locator("img")).to_be_visible(timeout=20_000)
     # A tap on the frame goes there and leaves the video paused.
     cards.nth(0).locator(".auto-seek-mark-shot").click()
-    assert current_time(page) == pytest.approx(5, abs=0.5)
+    assert current_time(page) == pytest.approx(10, abs=0.5)
     assert page.locator(".video-js video").evaluate("video => video.paused")
     # × takes the mark back, on the server too.
     cards.nth(0).locator(".auto-seek-mark-remove").click()
     expect(cards).to_have_count(1)
     expect(page.locator(".auto-seek-toast").first).to_contain_text(
-        "Mark taken back: Kissing at 0:05"
+        "Mark taken back: Kissing at 0:10"
     )
     cards.nth(0).locator(".auto-seek-mark-remove").click()
     expect(marks).to_be_hidden()
