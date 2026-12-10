@@ -2177,7 +2177,8 @@
         glidePlayhead(view, stop.time);
         lightStretch(view, act, stop.time);
         const where = stops.length > 1 ? ` ${stop.index + 1}/${stops.length}` : "";
-        toast(view, `${actLabel(act)}${where} · ${formatTime(stop.time)}${stop.wrapped && stops.length > 1 ? " (back to the first)" : ""}`,
+        const kind = act === "cumshot" ? finishAt(view, stop.time) : null;
+        toast(view, `${actLabel(kind || act)}${where} · ${formatTime(stop.time)}${stop.wrapped && stops.length > 1 ? " (back to the first)" : ""}`,
           () => setTime(view, before));
         return;
       }
@@ -2883,11 +2884,11 @@
   // An act's name, with where it first shows, or, for an act without a
   // clear start, where it looked most likely ("~" and in italics); a tap
   // steps through its stops (see actStops).
-  function nameButton(label, time, sure, peak, stops = 0) {
+  function nameButton(label, time, sure, peak, stops = 0, note = "") {
     const when = time == null ? "" : `${sure ? "" : "~"}${formatTime(time)}`;
-    const title = time == null ? "" : sure
+    const title = time == null ? "" : note + (sure
       ? `Tap to step through it: ${formatTime(time)}, where it first shows, then each later peak`
-      : `No clear start (most likely at ${formatTime(time)}, ${Math.round(100 * peak)}%): tap to step through where it looked likely`;
+      : `No clear start (most likely at ${formatTime(time)}, ${Math.round(100 * peak)}%): tap to step through where it looked likely`);
     return `<button type="button" class="auto-seek-tl-name"${time == null ? "" : ` data-jump="${time}" title="${title}"`}>` +
       `<span class="auto-seek-tl-label">${label}</span><span class="auto-seek-tl-first">${when}</span>` +
       `${stops > 1 ? `<span class="auto-seek-tl-dots" aria-hidden="true">${"<i></i>".repeat(stops)}</span>` : ""}</button>`;
@@ -3209,21 +3210,25 @@
       `<g class="auto-seek-tl-bars">${bars.join("")}</g><g class="auto-seek-tl-overview">${curve}${ticks.join("")}${blocks.join("")}</g></svg>`;
   }
 
-  // Which finish each cum shot block most likely is (the one scoring most
-  // over its frames, as its marker's second tag), as labels on the lane.
-  function finishKinds(view, row, duration, threshold, spacing) {
+  // Which finish each cum shot block most likely is: the one scoring most
+  // over its frames, as its marker's second tag.
+  function finishKinds(view, points, duration, threshold, spacing) {
     const finish = view.timelineAnswer?.finish;
-    if (row.name !== "cumshot" || !finish?.frames?.length) return "";
-    const runs = [...hitRuns(row.points, threshold, spacing, duration), ...extraRuns(view, row.name)];
+    if (!finish?.frames?.length) return [];
+    const runs = [...hitRuns(points, threshold, spacing, duration), ...extraRuns(view, "cumshot")];
     return runs.map(([from, to]) => {
       const inside = finish.frames.filter(([time]) => time >= from && time < to);
       const sums = finish.acts.map((_, j) => (inside.length ? inside : finish.frames).reduce((sum, [, s]) => sum + s[j], 0));
-      const kind = finish.acts[sums.indexOf(Math.max(...sums))];
-      const label = ACT_LABELS.get(kind) || kind;
-      const late = from / duration > 0.75;  // near the end: the label sits before the block
-      const at = (100 * (late ? from : to)) / duration;
-      return `<span class="auto-seek-tl-kind${late ? " is-before" : ""}" style="left:${at.toFixed(2)}%;--as-k:${actColour(kind)}" title="Most likely: ${escapeHtml(label)}">${escapeHtml(label)}</span>`;
-    }).join("");
+      return { from, to, kind: finish.acts[sums.indexOf(Math.max(...sums))] };
+    });
+  }
+
+  // The likeliest finish at a time on the cum shot lane (its block, or the
+  // nearest one).
+  function finishAt(view, time) {
+    const kinds = view.finishKinds || [];
+    const gap = ({ from, to }) => (time < from ? from - time : time > to ? time - to : 0);
+    return kinds.reduce((best, k) => (!best || gap(k) < gap(best) ? k : best), null)?.kind || null;
   }
 
   function paintTimeline(view, answer) {
@@ -3260,14 +3265,20 @@
     if (!rows.length || !(duration > 0)) {
       list.innerHTML = answer.state === "done" ? '<p class="auto-seek-tl-empty">The model didn\'t see any act clearly in this scene.</p>' : "";
     } else {
+      const cumshot = rows.find((row) => row.name === "cumshot");
+      view.finishKinds = cumshot ? finishKinds(view, cumshot.points, duration, answer.threshold ?? 0.8, answer.spacing || 10) : [];
+      // When every finish looks like the same kind, the lane says which.
+      const kinds = [...new Set(view.finishKinds.map((k) => k.kind))];
       list.innerHTML = CHAPTERS_HTML + rows.map((row, k) => {
         const sure = row.first != null;
+        const label = row.name === "cumshot" && kinds.length === 1 ? actLabel(kinds[0]) : row.label;
         const mark = sure ? `<i class="auto-seek-tl-mark" style="left:${((100 * row.first) / duration).toFixed(2)}%"></i>` : "";
         const stops = sure ? actStops(row.points, row.first, TL_FLOOR, answer.threshold ?? 0.8, answer.spacing || 10, duration) : [];
         return `<div class="auto-seek-tl-row${sure ? "" : " is-unsure"}" data-act="${row.name}"${sure ? ` data-first="${row.first}"` : ""}` +
           `${stops.length > 1 ? ` data-stops="${stops.join(",")}"` : ""} style="--as-c:${actColour(row.name)};--as-i:${k}">` +
-          nameButton(row.label, sure ? row.first : row.peakAt, sure, row.peak, stops.length) +
-          `<div class="auto-seek-tl-lane" data-act="${row.name}"><div class="auto-seek-tl-track">${laneSvg(row.points, duration, answer.threshold ?? 0.8, answer.spacing || 10, extraRuns(view, row.name))}${finishKinds(view, row, duration, answer.threshold ?? 0.8, answer.spacing || 10)}${mark}</div></div></div>`;
+          nameButton(label, sure ? row.first : row.peakAt, sure, row.peak, stops.length,
+            row.name === "cumshot" && kinds.length ? `Cum shot, most likely ${view.finishKinds.map((k) => actLabel(k.kind).toLowerCase()).join(", then ")}. ` : "") +
+          `<div class="auto-seek-tl-lane" data-act="${row.name}"><div class="auto-seek-tl-track">${laneSvg(row.points, duration, answer.threshold ?? 0.8, answer.spacing || 10, extraRuns(view, row.name))}${mark}</div></div></div>`;
       }).join("");
     }
     paintChapters(view, view.timelineFrames);

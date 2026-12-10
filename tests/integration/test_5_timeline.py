@@ -284,6 +284,31 @@ def test_a_cum_shot_yes_can_say_which_finish(page, base_url, marked, dev_operati
     assert errors == []
 
 
+def test_the_cum_shot_lane_says_which_finish(page, base_url, marked, errors) -> None:
+    # One likely kind names the lane; stepping to it says it too.
+    def handle(route: Route) -> None:
+        if '"op":"timeline"' in (route.request.post_data or "").replace(" ", ""):
+            frames = [[t, [80, 0, 95 if t >= 20 else 0]] for t in range(0, 40, 5)]
+            kinds = [[t, [10, 20, 5, 90]] for t in range(20, 40, 5)]
+            body = {"state": "done", "acts": ["nothing yet", "kissing", "cumshot"], "frames": frames,
+                    "finish": {"acts": ["facial", "in mouth", "on body", "creampie"], "frames": kinds},
+                    "firsts": {"cumshot": 20}, "duration": marked["duration"], "threshold": 0.8, "spacing": 5,
+                    "scanned": 8, "planned": 8}  # fmt: skip
+            route.fulfill(status=200, content_type="application/json", body=json.dumps({"data": {"runPluginOperation": body}}))
+        else:
+            route.continue_()
+
+    page.route("**/graphql", handle)
+    open_scene(page, base_url, marked)
+    page.locator(".video-js video").evaluate("video => { video.muted = true; video.pause(); }")
+    name = page.locator(".auto-seek-tl-row[data-act='cumshot'] .auto-seek-tl-name")
+    expect(name.locator(".auto-seek-tl-label")).to_have_text("Creampie", timeout=30_000)
+    expect(name).to_have_attribute("title", re.compile("^Cum shot, most likely creampie"))
+    name.click()
+    expect(page.locator(".auto-seek-toast").first).to_contain_text("Creampie · 0:20")
+    assert errors == []
+
+
 QUEUE = "/root/.stash/plugins/auto-seek-dev/data/review_queue.json"
 # A one-finger swipe of `dx` pixels across `element`, as pointer events.
 SWIPE = """(element, dx) => {
