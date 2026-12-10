@@ -112,6 +112,8 @@
     marks.addEventListener("toggle", () => { store(MARKS_CLOSED_KEY, !marks.open); loadMarkFrames(state); });
     marks.querySelector(".auto-seek-tl-marks-grid").addEventListener("click", (event) => onMarkCard(state, event));
     panel.querySelector(".auto-seek-tl-rows").addEventListener("click", (event) => {
+      const kind = event.target.closest(".auto-seek-tl-kinds button");
+      if (kind && state.api.active) { event.stopPropagation(); setKind(state, kind.dataset.kind); return; }
       const judge = event.target.closest(".auto-seek-tl-judge button");
       if (!judge || !state.api.active) return;
       event.stopPropagation();
@@ -159,7 +161,7 @@
   // second takes the mark back.
   async function judgeHere(state, act, verdict) {
     const { api } = state;
-    const time = Math.round(api.video.currentTime * 100) / 100;
+    const time = Math.round((api.time ?? api.video.currentTime) * 100) / 100;
     const same = [...state.reviews].find(([key, value]) => {
       const at = Number(key.slice(key.lastIndexOf("|") + 1));
       return key.startsWith(`${act}|`) && value === verdict && Math.abs(at - time) <= 1;
@@ -168,7 +170,40 @@
     const next = same ? null : verdict;
     await saveMark(state, act, at, next);
     const what = `${api.actLabel(act)} at ${api.formatTime(at)}`;
+    if (act === "cumshot" && next === 1) showKinds(state, at); else hideKinds(state);
     api.toast(next == null ? `Mark taken back: ${what}` : `${next ? "✓" : "✗"} ${what}`, () => saveMark(state, act, at, next == null ? verdict : null));
+  }
+
+  // After a ✓ on the Cumshot lane, an optional pick of which finish it is
+  // (buttons beside the ✓, or keys 1–4) for a few seconds. Picking one turns
+  // the mark into that act; leaving it keeps "cumshot" (one of the four).
+  const KIND_KEYS = ["facial", "in mouth", "on body", "creampie"];  // keys 1–4
+  function showKinds(state, at) {
+    hideKinds(state);
+    const judge = state.api.panel?.querySelector('.auto-seek-tl-row[data-act="cumshot"] .auto-seek-tl-judge');
+    if (!judge) return;
+    const box = document.createElement("span");
+    box.className = "auto-seek-tl-kinds";
+    const short = { "facial": "Face", "in mouth": "Mouth", "on body": "Body", "creampie": "Cream" };
+    box.innerHTML = KIND_KEYS.map((kind, i) => `<button type="button" data-kind="${kind}" title="${state.api.actLabel(kind)} (key ${i + 1}); optional">` +
+      `${i + 1} <span class="is-long">${state.api.actLabel(kind)}</span><span class="is-short">${short[kind]}</span></button>`).join("");
+    judge.appendChild(box);
+    state.kindAt = at;
+    state.kindTimer = setTimeout(() => hideKinds(state), 8000);
+  }
+  function hideKinds(state) {
+    clearTimeout(state.kindTimer);
+    state.kindAt = null;
+    state.api.panel?.querySelectorAll(".auto-seek-tl-kinds").forEach((box) => box.remove());
+  }
+  async function setKind(state, kind) {
+    const at = state.kindAt;
+    hideKinds(state);
+    if (at == null) return;
+    await saveMark(state, "cumshot", at, null);
+    await saveMark(state, kind, at, 1);
+    const what = `${state.api.actLabel(kind)} at ${state.api.formatTime(at)}`;
+    state.api.toast(`✓ ${what}`, async () => { await saveMark(state, kind, at, null); await saveMark(state, "cumshot", at, 1); });
   }
 
   // Set (1 right, 0 wrong) or take back (null) one mark, on the page at once
@@ -196,6 +231,10 @@
     }).sort((a, b) => a.time - b.time || a.act.localeCompare(b.act));
   }
 
+  // The lane an act shows on: the four finishes share the Cumshot lane.
+  const FINISHES = ["facial", "in mouth", "on body", "creampie"];
+  const laneOf = (act) => (FINISHES.includes(act) ? "cumshot" : act);
+
   // A dot on the lane for each mark (red: wrong, green: right), then the grid.
   function paintReviews(state) {
     const { api } = state;
@@ -203,7 +242,7 @@
     if (!panel || !api.duration) return;
     panel.querySelectorAll(".auto-seek-tl-dot").forEach((dot) => dot.remove());
     for (const mark of marksOf(state)) {
-      const lane = panel.querySelector(`.auto-seek-tl-lane[data-act="${CSS.escape(mark.act)}"]`);
+      const lane = panel.querySelector(`.auto-seek-tl-lane[data-act="${CSS.escape(laneOf(mark.act))}"]`);
       if (!lane) continue;
       const dot = document.createElement("i");
       dot.className = `auto-seek-tl-dot ${mark.verdict ? "yes" : "no"}`;
@@ -304,9 +343,9 @@
     // The current spot's act stands out (and shows even when it is one of
     // the acts without a clear start, which are otherwise folded away).
     panel.querySelectorAll(".auto-seek-tl-row.is-spot").forEach((row) => row.classList.remove("is-spot"));
-    if (state.spot) panel.querySelector(`.auto-seek-tl-row[data-act="${CSS.escape(state.spot.act)}"]`)?.classList.add("is-spot");
+    if (state.spot) panel.querySelector(`.auto-seek-tl-row[data-act="${CSS.escape(laneOf(state.spot.act))}"]`)?.classList.add("is-spot");
     for (const spot of state.spots) {
-      const lane = panel.querySelector(`.auto-seek-tl-lane[data-act="${CSS.escape(spot.act)}"]`);
+      const lane = panel.querySelector(`.auto-seek-tl-lane[data-act="${CSS.escape(laneOf(spot.act))}"]`);
       if (!lane) continue;
       const ring = document.createElement("i");
       ring.className = `auto-seek-dev-spot${spot.done ? " is-done" : ""}${spot === state.spot ? " is-current" : ""}`;
@@ -350,7 +389,7 @@
     const spot = state.spot;
     if (!spot || state.marking) return;
     state.marking = true;
-    const at = Math.round(state.api.video.currentTime * 100) / 100;
+    const at = Math.round((state.api.time ?? state.api.video.currentTime) * 100) / 100;
     flashCard(state, verdict, `${verdict ? "✓" : "✗"} ${state.api.actLabel(spot.act)}`);
     saveMark(state, spot.act, at, verdict).then(() => {
       // Long enough to see the answer land, then on to the next spot.
@@ -501,7 +540,7 @@
     const { api } = state;
     const open = state.spots.filter((spot) => !spot.done).sort((a, b) => a.t - b.t);
     if (!open.length) { api.toast("No spots left in this scene"); return; }
-    const after = api.video.currentTime + 0.5;
+    const after = (api.time ?? api.video.currentTime) + 0.5;
     const spot = open.find((item) => item.t > after) || open[0];
     state.spot = spot;
     if (!state.reviewing) setReviewing(state, true);
@@ -587,7 +626,8 @@
     if (!state?.reviewing || !state.api.active || event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.target.closest?.("input, textarea, select, [contenteditable='true']")) return;
     const key = event.key.toLowerCase();
-    if (key === "n") nextSpot(state);
+    if (state.kindAt != null && ["1", "2", "3", "4"].includes(key)) setKind(state, KIND_KEYS[Number(key) - 1]);
+    else if (key === "n") nextSpot(state);
     else if ((key === "y" || key === "x") && state.spot) {
       markSpot(state, key === "y" ? 1 : 0);
     } else return;

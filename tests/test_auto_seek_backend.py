@@ -696,6 +696,31 @@ def test_analyse_answers_from_the_cache(backend, monkeypatch):
     assert worked == ["8", "7"]
 
 
+def test_rescan_forgets_the_scene_and_works_it_out_again(backend, monkeypatch):
+    backend.put_point({"scene_id": 7, "start": 300, "duration": 1800, "model": default_id(backend), "scores": [(300, 0.9)]})
+    backend.put_point({"scene_id": 9, "start": 60, "duration": 900, "model": default_id(backend), "scores": [(60, 0.9)]})
+    with backend.cache() as connection:
+        connection.execute("INSERT INTO refined_start (scene_id, model, act, grid_s, start_s) VALUES ('7', 'm', 'facial', 10, 8)")
+    worked, lined_up = [], []
+    def analyse_scene(scene_id, server, eager=False):
+        worked.append((scene_id, eager, backend.get_points({"scene_ids": [scene_id]}).get(scene_id)))
+        return {"start": 120, "model": "now"}
+    monkeypatch.setattr(backend, "analyse_scene", analyse_scene)
+    monkeypatch.setattr(backend, "queue_scene", lambda scene_id, server, priority=0: lined_up.append(scene_id))
+    assert backend.rescan({"scene_id": "7"}, {}) == {"start": 120, "model": "now", "queued": True, "remark": False}
+    assert worked == [("7", True, None)]  # the cached start was gone before it was worked out again
+    assert lined_up == ["7"]  # and the whole-scene scan goes first in line
+    with backend.cache() as connection:
+        assert connection.execute("SELECT count(*) FROM refined_start WHERE scene_id = '7'").fetchone()[0] == 0
+    assert backend.get_points({"scene_ids": ["9"]})["9"]["start"] == 60  # other scenes keep theirs
+    assert backend.OPERATIONS["rescan"] is backend.rescan
+    with backend.cache() as connection:  # a scene Auto Seek marked: its markers are redone after the scan
+        connection.execute("INSERT INTO marker_run (scene_id, markers, tags, markers_at, made_by) VALUES ('9', '[]', '[]', 'x', 'old')")
+    assert backend.rescan({"scene_id": "9"}, {})["remark"] is True
+    with backend.cache() as connection:
+        assert connection.execute("SELECT markers, tags, state, refresh FROM marker_queue WHERE scene_id = '9'").fetchone() == (1, 0, "queued", 1)
+
+
 def test_a_peek_never_starts_an_analysis(backend, monkeypatch):
     backend.put_point(
         {"scene_id": 7, "start": 300, "duration": 1800, "model": default_id(backend), "scores": [(300, 0.9)]}
@@ -1021,7 +1046,8 @@ def test_timeline_finds_where_each_act_first_shows(backend, monkeypatch):
     assert len(cut) < 1800 / 10 + 20  # the grid, its last partner and a few to narrow down
     view = backend.timeline_view({"scene_id": "1"}, {})
     assert view["state"] == "done" and view["firsts"] == firsts
-    assert len(view["acts"]) == len(backend.ACTS) and view["frames"][0][1][0] == 1  # percent
+    assert view["acts"] == list(backend.SHOWN_ACTS) and view["frames"][0][1][0] == 1  # percent
+    assert view["finish"]["acts"] == list(backend.FINISH)  # the lane labels each cum shot block
     # A finer spacing rescans, reusing the frames it has.
     cut.clear()
     settings["timelineSpacing"] = 5
@@ -1184,3 +1210,329 @@ def test_walk_back_moves_the_start_over_a_fairly_clear_opening(backend):
     assert backend.walk_back(30, lambda t: 0.9) == 0
     assert backend.walk_back(1000, lambda t: 0.9) == 1000 - backend.RULE["walk_max_s"]
     assert backend.walk_back(300, lambda t: 0.9, {**backend.RULE, "walk_low": None}) == 300
+
+
+def test_refine_narrows_block_starts_and_keeps_them(backend, monkeypatch):
+    # Cowgirl from 905 s: the grid sees it first at 910 s, after 900 s below the line.
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if t >= 905:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        return acts
+
+    cut, _ = fake_scene(backend, monkeypatch, acts_at, head=False)
+    backend.scan_timeline("1", {})
+    frames_before = backend.load_timeline("1")["frames"]
+    cut.clear()
+    spans = [["cowgirl", 900, 910], ["nonsense", 1, 2], ["cowgirl", 5, 1]]
+    out = backend.refine_starts({"scene_id": "1", "spans": spans}, {})
+    assert cut == [905.0, 902.5]  # two rounds, one middle each; bad spans skipped
+    assert out == {"starts": [["cowgirl", 910.0, 905.0]]}
+    assert backend.load_timeline("1")["frames"] == frames_before  # the probes don't join the frames
+    assert backend.timeline_view({"scene_id": "1"}, {})["refined"] == [["cowgirl", 910.0, 905.0]]
+    assert backend.refine_starts({"scene_id": "1", "spans": []}, {}) == {"starts": []}
+
+
+def test_markers_one_position_at_a_time_from_the_first_sure_frame(backend):
+    # The plugin page's old proposeMarkers case: a short dip doesn't split a
+    # position, a clear change does; a 10 s facial is no marker.
+    A = backend.ACTS
+
+    def frame(**scores):
+        row = [0] * len(A)
+        for act, v in scores.items():
+            row[A.index(act.replace("_", " "))] = v
+        return row
+
+    frames = []
+    for t in range(0, 300, 10):
+        cow = (40 if t == 100 else 92) if 50 <= t < 150 else 5
+        mis = 70 if t == 100 else 90 if 160 <= t < 260 else 5
+        frames.append([t, frame(kissing=95 if t < 50 else 5, cowgirl=cow, missionary=mis, facial=90 if t == 120 or t >= 260 else 0)])
+    frames.append([105, frame(missionary=99)])  # a search frame off the grid
+    assert backend.position_stretches(sorted((float(t), a) for t, a in frames), 10) == [
+        ("cowgirl", 50.0, 150.0),
+        ("missionary", 150.0, 300.0),
+    ]
+    markers = backend.propose_markers(frames, 300, 10, {}, 0.8)
+    assert [(m["act"], m["from"], m["to"], m["lo"]) for m in markers] == [
+        ("kissing", 0.0, 50.0, None),
+        ("cowgirl", 50.0, 150.0, 40.0),
+        ("missionary", 160.0, 300.0, 150.0),  # its stretch holds from 2:30; it shows from 2:40
+        ("cumshot", 250.0, 300.0, 250.0),  # 10 s of lead-up before the cum shows at 4:20
+    ]
+    assert markers[3]["kind"] == "facial"  # the four finishes are one cum shot; its kind a second tag
+    again = backend.propose_markers(frames, 295, 10, {("cowgirl", 50.0): 43.75}, 0.8)
+    assert [(m["act"], m["from"], m["grid"]) for m in again][1] == ("cowgirl", 43.75, 50.0)
+    assert again[-1]["to"] == 295  # no later than the scene's end
+    long = backend.propose_markers([[t, frame(facial=95 if t >= 200 else 0)] for t in range(0, 300, 10)], 300, 10, {}, 0.8)
+    assert [(m["act"], m["from"], m["doubt"]) for m in long] == [("cumshot", 190.0, False)]  # 100 s: cum stays in view; the start is the finish
+    # A finish mid-scene and another near the end: the late one is the likelier, the early one waits for a tick.
+    two = backend.propose_markers([[t, frame(facial=95 if 100 <= t < 140 else 60 if t in (270, 280) else 0)] for t in range(0, 300, 10)], 300, 10, {}, 0.8)
+    assert [(m["act"], m["from"], m["doubt"]) for m in two] == [("cumshot", 90.0, True), ("cumshot", 260.0, False)]  # the tail one from the fallback, lead included
+    short = backend.propose_markers([[t, frame(facial=95 if t >= 260 else 0)] for t in range(0, 300, 10)], 300, 10, {("cumshot", 260.0): 256.0}, 0.8)
+    assert [(m["act"], m["from"], m["grid"], m["doubt"]) for m in short] == [("cumshot", 246.0, 260.0, False)]  # lead from the narrowed start; the lead-up is no doubt
+    brief = backend.propose_markers([[t, frame(facial=60 if t in (270, 280) else 0, in_mouth=55 if t == 280 else 0)] for t in range(0, 300, 10)], 300, 10, {}, 0.8)
+    assert [(m["act"], m["from"], m["to"], m["lo"], m["kind"]) for m in brief] == [("cumshot", 260.0, 290.0, None, "facial")]  # short, below .8: found from the end
+    assert backend.propose_markers([[t, frame(facial=60 if t == 100 else 0)] for t in range(0, 300, 10)], 300, 10, {}, 0.8) == []  # not in the last quarter
+    rows = sorted((float(t), r) for t, r in [[t, frame(facial=60 if t in (270, 280) else 0)] for t in range(0, 300, 10)])
+    assert backend.act_blocks(rows, 300, 10, 0.8) == [("cumshot", 270.0, 290.0, True)]  # flagged, so the timeline shows it as the fallback's
+    both = backend.propose_markers([[t, frame(facial=90 if t >= 260 else 60 if t == 200 else 0)] for t in range(0, 300, 10)], 300, 10, {}, 0.8)
+    assert [m["from"] for m in both] == [250.0]  # the usual rule found one: no fallback
+    early = backend.propose_markers([[t, frame(facial=95 if t < 40 else 0)] for t in range(0, 300, 10)], 300, 10, {}, 0.8)
+    assert early[0]["from"] == 0.0  # never before the scene starts
+    # Two finishes at once (they look alike as the cum shows): one marker, the likelier kind.
+    pair = backend.propose_markers([[t, frame(facial=85 if t >= 260 else 0, in_mouth=92 if t >= 260 else 0)] for t in range(0, 300, 10)], 300, 10, {}, 0.8)
+    assert [(m["act"], m["kind"]) for m in pair] == [("cumshot", "in mouth")]
+    assert backend.tag_names("oral on her") == ["Pussy Licking", "Cunnilingus"]
+    assert backend.tag_names("in mouth") == ["Cum in mouth"]
+    tags = [{"id": "1", "name": "cunnilingus", "aliases": []}, {"id": "2", "name": "Licking", "aliases": ["pussy licking"]}]
+    assert backend.match_tag(tags, ["Pussy Licking", "Cunnilingus"])["id"] == "2"  # the first name wins, as a name or an alias
+
+
+class FakeStash:
+    """Stash's GraphQL for the marker code: tags, a scene's tags, markers and
+    custom fields; records every mutation."""
+
+    def __init__(self, backend, duration, settings):
+        self.backend, self.duration, self.settings = backend, duration, settings
+        self.tags = [{"id": "7", "name": "Cowgirl", "aliases": []}]
+        self.scene_tags: list[str] = []
+        self.markers: list[dict] = []
+        self.fields: dict = {}
+        self.calls: list[str] = []
+
+    def __call__(self, server, query, variables):
+        name = query.split("(")[0].split()[-1] if "(" in query.split("{")[0] else ""
+        self.calls.append(name)
+        v = variables
+        if "AutoSeekMarkContext" in query:
+            tag = {t["id"]: t for t in self.tags}
+            return {"findScene": {"id": v["id"], "tags": [tag[i] for i in self.scene_tags],
+                                  "scene_markers": self.markers, "custom_fields": dict(self.fields)},
+                    "findTags": {"tags": list(self.tags)}}  # fmt: skip
+        if "tagCreate" in query:
+            self.tags.append({"id": str(100 + len(self.tags)), "name": v["name"], "aliases": []})
+            return {"tagCreate": {"id": self.tags[-1]["id"]}}
+        if "sceneMarkerCreate" in query:
+            i = v["input"]
+            self.markers.append({"id": str(500 + len(self.markers)), "seconds": i["seconds"], "end_seconds": i.get("end_seconds"),
+                                 "title": i["title"], "primary_tag": {"id": i["primary_tag_id"]},
+                                 "tags": [{"id": t} for t in i["tag_ids"]]})  # fmt: skip
+            return {"sceneMarkerCreate": {"id": self.markers[-1]["id"]}}
+        if "AutoSeekMarkCheck" in query:
+            return {"findScene": {"scene_markers": [dict(m) for m in self.markers]}, "findTags": {"tags": list(self.tags)}}
+        if "sceneMarkerUpdate" in query:
+            for m in self.markers:
+                if m["id"] == v["input"]["id"]:
+                    m["tags"] = [{"id": t} for t in v["input"]["tag_ids"]]
+            return {"sceneMarkerUpdate": {"id": v["input"]["id"]}}
+        if "sceneMarkerDestroy" in query:
+            self.markers = [m for m in self.markers if m["id"] != v["id"]]
+            return {"sceneMarkerDestroy": True}
+        if "bulkSceneUpdate" in query:
+            ids = v["input"]["tag_ids"]["ids"]
+            if v["input"]["tag_ids"]["mode"] == "ADD":
+                self.scene_tags += [i for i in ids if i not in self.scene_tags]
+            else:
+                self.scene_tags = [i for i in self.scene_tags if i not in ids]
+            return {"bulkSceneUpdate": [{"id": "1"}]}
+        if "sceneUpdate" in query:
+            cf = v["input"]["custom_fields"]
+            self.fields.update(cf.get("partial") or {})
+            for key in cf.get("remove") or []:
+                self.fields.pop(key, None)
+            return {"sceneUpdate": {"id": "1"}}
+        if "AutoSeekField" in query:
+            return {"findScene": {"custom_fields": dict(self.fields)}}
+        return {
+            "findScene": {"files": [{"path": "/v.mp4", "duration": self.duration}]},
+            "configuration": {"general": {"previewSegments": 12}, "plugins": {"auto-seek": self.settings}},
+        }
+
+
+def test_markers_added_after_a_scan_once_and_taken_back(backend, monkeypatch):
+    # Cowgirl from 905 s to 1200 s; a facial mid-scene (doubted) and a 90 s one at the end.
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        if 1250 <= t < 1300 or t >= 1710:
+            acts[backend.ACTS.index("facial")] = 0.95
+        return acts
+
+    settings = {"autoMarkers": True, "autoTags": True}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    assert backend.work_on("1", {}, settings) == "start+timeline+markers"
+    cow = [m for m in stash.markers if m["primary_tag"]["id"] == "7"]
+    auto = backend.match_tag(stash.tags, ["Auto Seek"])["id"]
+    assert len(stash.markers) == 2 and len(cow) == 1  # the mid-scene facial isn't added
+    assert 905 <= cow[0]["seconds"] < 906 and cow[0]["end_seconds"] == 1200.0  # narrowed from 910 s
+    assert cow[0]["tags"] == [{"id": auto}]
+    facial = backend.match_tag(stash.tags, ["Facial"])["id"]
+    cumshot = backend.match_tag(stash.tags, ["Cumshot"])["id"]
+    assert stash.scene_tags == ["7", cumshot, facial]  # scene tags: each act with a marker, a cum shot's kind too
+    assert stash.fields == {"auto_seek_tags": "Cowgirl, Cumshot, Facial"}
+    view = backend.timeline_view({"scene_id": "1"}, {})
+    assert [m[:2] for m in view["marks"]["markers"]] == [["500", "cowgirl"], ["501", "cumshot"]] and view["marking"] is False
+    # Once per scene: the review list shows it as added, a second run adds nothing.
+    proposal = backend.markers_view({"scene_id": "1"}, {})
+    assert [(m["act"], m["added"], m["doubt"]) for m in proposal["markers"]] == [("cowgirl", "500", False), ("cumshot", None, True), ("cumshot", "501", False)]
+    assert backend.auto_marks("1", {}, settings) == {"markers": 0, "tags": 0}
+    # Undo takes back exactly that; the scene doesn't get them again.
+    assert backend.undo_view({"scene_id": "1"}, {}) == {"markers": 2, "tags": 3}  # the cum shot with its kind tag is untouched, so it goes too
+    assert stash.markers == [] and stash.scene_tags == [] and stash.fields == {}
+    assert backend.auto_marks("1", {}, settings) == {"markers": 0, "tags": 0}
+    assert stash.markers == []
+
+
+def test_scenes_page_selection_marks_after_the_scan(backend, monkeypatch):
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        return acts
+
+    settings = {"onlyTag": "Favourite"}  # no automatic runs; the selection still marks
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    out = backend.bulk_marks({"ids": ["1"], "markers": True, "tags": False}, {})
+    assert out == {"scenes": {"1": {"state": "queued"}}}
+    backend.work_on("1", {}, settings)
+    status = backend.bulk_status({"ids": ["1", "2"]}, {})["scenes"]
+    assert status["2"] == {"state": "none"}
+    assert {k: status["1"][k] for k in ("state", "markers", "tags", "duration")} == {"state": "done", "markers": 1, "tags": 0, "duration": 1800}
+    assert [m[0] for m in status["1"]["marks"]] == ["cowgirl"]  # for the card's marker strip
+    assert backend.bulk_check({"ids": ["1", "2"]}, {}) == {"total": 2, "scanned": 1, "marked": 1, "timeline": True}
+    assert stash.scene_tags == []
+    # The task skips scenes without the "Only scenes tagged" tag.
+    backend.undo_view({"ids": ["1"]}, {})
+    with backend.cache() as c:
+        c.execute("DELETE FROM marker_run")
+    assert backend.markers_task({}, {}) == {"markers": 0, "scenes": 0, "failed": 0}
+    stash.tags.append({"id": "9", "name": "favourite", "aliases": []})
+    stash.scene_tags = ["9"]
+    assert backend.markers_task({}, {})["markers"] == 1
+
+
+def test_refresh_replaces_untouched_markers_and_keeps_the_viewers(backend, monkeypatch):
+    # Cowgirl 905-1200 s, doggy 1250-1500 s, missionary 1520-1700 s.
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        for act, a, b in (("cowgirl", 905, 1200), ("doggy style", 1250, 1500), ("missionary", 1520, 1700)):
+            if a <= t < b:
+                acts[backend.ACTS.index(act)] = 0.95
+        return acts
+
+    settings = {"autoMarkers": True}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    backend.work_on("1", {}, settings)
+    assert len(stash.markers) == 3
+    auto = backend.match_tag(stash.tags, ["Auto Seek"])["id"]
+    first = backend.marker_run("1")
+    assert first["made_by"] == backend.made_by(settings) and len(first["markers"][0]) == 6  # with the tags given
+    # Nothing to refresh while the markers are current.
+    assert backend.refresh_task({}, {}) == {"queued": 0}
+    # The viewer moves the cowgirl marker and deletes the doggy one.
+    cow, doggy, miss = sorted(stash.markers, key=lambda m: m["seconds"])
+    cow["seconds"] = 900.0
+    stash.markers.remove(doggy)
+    # New marker rules: the scene is queued, then re-marked after its scan.
+    monkeypatch.setattr(backend, "MARK_RULES", "m-next")
+    assert backend.refresh_task({}, {}) == {"queued": 1}
+    assert backend.timeline_view({"scene_id": "1"}, {})["marking"] is True
+    backend.work_on("1", {}, settings)
+    # The moved marker is the viewer's now: kept, without the Auto Seek tag.
+    assert cow in stash.markers and cow["tags"] == []
+    # The untouched missionary marker was replaced; doggy (deleted) wasn't added back.
+    assert miss not in stash.markers and len(stash.markers) == 2
+    new = [m for m in stash.markers if m is not cow][0]
+    assert new["tags"] == [{"id": auto}] and 1520 <= new["seconds"] < 1521
+    run = backend.marker_run("1")
+    assert run["made_by"] == backend.made_by(settings) and [m[1] for m in run["markers"]] == ["missionary"]
+    assert [act for act, _ in run["rejected"]] == ["doggy style"]
+    assert backend.bulk_status({"ids": ["1"]}, {})["scenes"]["1"]["state"] == "done"
+    # Undo leaves the viewer's marker alone; an undone scene isn't refreshed again.
+    assert backend.undo_view({"scene_id": "1"}, {}) == {"markers": 1, "tags": 0}
+    assert stash.markers == [cow]
+    monkeypatch.setattr(backend, "MARK_RULES", "m-later")
+    assert backend.refresh_task({}, {}) == {"queued": 0}
+
+
+def test_refresh_keeps_old_markers_until_the_new_scan_is_there(backend, monkeypatch):
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        return acts
+
+    settings = {"autoMarkers": True}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    backend.work_on("1", {}, settings)
+    before = [dict(m) for m in stash.markers]
+    monkeypatch.setattr(backend, "MARK_RULES", "m-next")
+    backend.refresh_task({}, {})
+    monkeypatch.setattr(backend, "marker_plan", lambda *a, **k: None)  # the new scan failed
+    assert backend.auto_marks("1", {}, settings)["error"] == "not scanned"
+    assert stash.markers == before
+
+
+def test_patchy_blocks_are_not_markers(backend):
+    # Handjob spikes inside a blowjob: bridged into one block, but only 3 of
+    # 7 grid frames show it. A steady handjob later stays.
+    hj, oral = backend.ACTS.index("handjob"), backend.ACTS.index("oral on him")
+    spikes = {1150: 80, 1160: 42, 1170: 50, 1180: 11, 1190: 37, 1200: 93, 1210: 36}
+    frames = []
+    for t in range(0, 1800, 10):
+        a = [1] * len(backend.ACTS)
+        a[oral] = 99 if 900 <= t < 1300 else 1
+        a[hj] = spikes.get(t, 90 if 1400 <= t < 1500 else 1)
+        frames.append([t, a])
+    markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
+    assert [(m["act"], m["from"]) for m in markers] == [("oral on him", 900), ("handjob", 1400)]
+
+
+def test_worker_hands_over_after_an_update(backend, monkeypatch):
+    with backend.cache() as c:
+        c.execute("INSERT INTO pending (scene_id, added_at, priority) VALUES ('1', 'x', 0), ('2', 'y', 0)")
+    stamps = iter([(1, 1), (1, 1), (2, 2)])
+    done, started = [], []
+    monkeypatch.setattr(backend, "code_stamp", lambda: next(stamps))
+    monkeypatch.setattr(backend, "work_on", lambda scene_id, *a, **k: done.append(scene_id))
+    monkeypatch.setattr(backend, "start_worker", lambda server: started.append(server))
+    monkeypatch.setattr(backend, "settings_now", lambda server: {})
+    monkeypatch.setattr(backend.sys, "stdin", __import__("io").StringIO('{"url": "u"}'))
+    backend.worker()
+    assert done == ["1"] and started == [{"url": "u"}]  # scene 2 waits for the new worker
+
+
+def test_a_cum_shot_marker_carries_its_kind_as_a_second_tag(backend, monkeypatch):
+    # One marker for the four finishes: Cumshot first, the likelier kind as a tag.
+    fake_scene(backend, monkeypatch, lambda t: [0.01] * len(backend.ACTS))
+    stash = FakeStash(backend, 1800, {})
+    monkeypatch.setattr(backend, "stash_query", stash)
+    out = backend.save_marks({"scene_id": "1", "markers": [{"act": "cumshot", "from": 1700, "to": 1730, "kind": "facial"},
+                                                           {"act": "facial", "from": 10, "to": 5}]}, {})  # fmt: skip
+    assert [m[1] for m in out["markers"]] == ["cumshot"]  # the backwards one is dropped
+    cumshot, facial = (backend.match_tag(stash.tags, [n])["id"] for n in ("Cumshot", "Facial"))
+    auto = backend.match_tag(stash.tags, ["Auto Seek"])["id"]
+    assert stash.markers[0]["primary_tag"]["id"] == cumshot
+    assert sorted(t["id"] for t in stash.markers[0]["tags"]) == sorted([auto, facial])
+
+
+def test_a_record_from_before_tags_were_kept_still_knows_its_cum_shot(backend):
+    # m3 records have no tag list: a cum shot with the Auto Seek tag and its kind is still Auto Seek's own.
+    assert backend.same_tags(["9", "4"], ["500", "cumshot", 10.0, 20.0, "3"], "9")
+    assert not backend.same_tags(["9", "4"], ["500", "cowgirl", 10.0, 20.0, "7"], "9")  # a tag added by the viewer
+    assert backend.same_tags(["4", "9"], ["500", "cumshot", 10.0, 20.0, "3", ["9", "4"]], "9")
+    assert not backend.same_tags(["9"], ["500", "cumshot", 10.0, 20.0, "3", ["9", "4"]], "9")  # the kind taken off

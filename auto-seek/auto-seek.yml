@@ -21,6 +21,18 @@ tasks:
     description: Analyses every scene that has no start point yet, newest first, at low priority. Safe to stop; it continues where it left off next time.
     defaultArgs:
       op: library
+  - name: Add markers to scanned scenes
+    description: Adds a marker where each act starts to every scanned scene that hasn't had Auto Seek's markers yet (only scenes with the "Only scenes tagged" tag, if set), as the Add markers list would tick them; scene tags too when "Tag scenes after a scan" is on. Each marker carries the Auto Seek tag.
+    defaultArgs:
+      op: markers_task
+  - name: Refresh Auto Seek markers
+    description: For scenes marked by an older model or older marker rules, scans them again in the background with the current model and replaces Auto Seek's markers and scene tags. Markers you've edited (moved, renamed, retagged) stay as yours and lose the Auto Seek tag; markers you deleted or took back aren't added again; scenes you undid entirely are left alone. The old markers stay until a scene's new scan is done.
+    defaultArgs:
+      op: refresh_markers_task
+  - name: Remove Auto Seek markers
+    description: Deletes every marker carrying the Auto Seek tag and the scene tags Auto Seek added. Your own markers and tags stay, and so do Auto Seek markers you've edited (they lose the Auto Seek tag). Automatic runs don't add them to those scenes again.
+    defaultArgs:
+      op: remove_markers_task
 
 hooks:
   - name: Analyse new scenes
@@ -55,6 +67,18 @@ settings:
     displayName: Timeline detail (seconds)
     description: Seconds between the frames the whole-scene scan looks at. Smaller finds short moments and draws a finer timeline, for more work per scene (a 30-minute scene at 10 s is about 180 frames). Default 10.
     type: NUMBER
+  autoMarkers:
+    displayName: Add markers after a scan
+    description: When a whole-scene scan finishes (a scene you open, a new scene or the Find start points task), add a marker where each act starts, as the Add markers list would tick them. Each carries the Auto Seek tag. A scene gets them once; markers you delete don't come back.
+    type: BOOLEAN
+  autoTags:
+    displayName: Tag scenes after a scan
+    description: When a whole-scene scan finishes, also add a scene tag for each act with a marker. Their names are kept in the scene's auto_seek_tags field, so they can be told apart from yours.
+    type: BOOLEAN
+  onlyTag:
+    displayName: Only scenes tagged
+    description: Optional. Limits the two settings above and the Add markers to scanned scenes task to scenes with this tag. Empty means every scene. Scenes you pick on the Scenes page are always marked.
+    type: STRING
   autoSkip:
     displayName: Skip automatically
     description: When a scene starts playing from the beginning, jump to where the action starts. Off by default; the player button works either way.
