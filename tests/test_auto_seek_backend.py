@@ -1488,9 +1488,9 @@ def test_refresh_keeps_old_markers_until_the_new_scan_is_there(backend, monkeypa
 
 
 def test_patchy_blocks_are_not_markers(backend):
-    # Handjob spikes inside a blowjob: bridged into one block, but only 3 of
-    # 7 grid frames show it. A steady handjob later stays.
-    hj, oral = backend.ACTS.index("handjob"), backend.ACTS.index("oral on him")
+    # Titjob spikes inside a blowjob: bridged into one block, but only 3 of
+    # 7 grid frames show it. A steady titjob later stays.
+    hj, oral = backend.ACTS.index("titjob"), backend.ACTS.index("oral on him")
     spikes = {1150: 80, 1160: 42, 1170: 50, 1180: 11, 1190: 37, 1200: 93, 1210: 36}
     frames = []
     for t in range(0, 1800, 10):
@@ -1499,7 +1499,22 @@ def test_patchy_blocks_are_not_markers(backend):
         a[hj] = spikes.get(t, 90 if 1400 <= t < 1500 else 1)
         frames.append([t, a])
     markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
-    assert [(m["act"], m["from"]) for m in markers] == [("oral on him", 900), ("handjob", 1400)]
+    assert [(m["act"], m["from"]) for m in markers] == [("oral on him", 900), ("titjob", 1400)]
+
+
+@pytest.mark.parametrize("act", ["handjob", "fingering", "breast worship"])
+def test_an_unmarked_act_shows_on_the_timeline_but_is_no_marker(backend, act):
+    hj, oral = backend.ACTS.index(act), backend.ACTS.index("oral on him")
+    frames = []
+    for t in range(0, 1800, 10):
+        a = [1] * len(backend.ACTS)
+        a[hj] = 95 if 300 <= t < 500 else 1
+        a[oral] = 95 if 600 <= t < 900 else 1
+        frames.append([t, a])
+    rows = sorted((float(t), a) for t, a in frames)
+    assert (act, 300, 500) in backend.act_blocks(rows, 1800, 10, 0.8)
+    markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
+    assert [(m["act"], m["from"]) for m in markers] == [("oral on him", 600)]
 
 
 def test_worker_hands_over_after_an_update(backend, monkeypatch):

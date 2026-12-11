@@ -1842,6 +1842,11 @@ AUTO_FIELD = "auto_seek_tags"  # the scene custom field naming the scene tags it
 MARK_POSITIONS = ("cowgirl", "missionary", "doggy style", "prone bone", "side/spoon", "ballerina",
                   "stand & carry", "pile driving")  # fmt: skip
 FINISH = ("facial", "in mouth", "on body", "creampie")
+# Acts shown on the timeline but not written as markers, because a seed check
+# found most of their markers wrong: handjob (12 of 16; the model still calls
+# blowjob with her hand on him "handjob"), fingering (8 of 11) and breast
+# worship (4 of 5).
+UNMARKED = ("handjob", "fingering", "breast worship")
 # The four finishes look alike in the seconds around a cum shot, so the model
 # often scores several at once. The timeline and markers show one act for
 # them, scored as the most likely finish; the likeliest kind goes on its
@@ -2025,6 +2030,8 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
     found = act_blocks(rows, duration, spacing, threshold)
     markers = []
     for act, a, b, *fallback in found:
+        if act in UNMARKED:
+            continue
         b = min(b, duration)
         sure = [t for t, s in rows if a <= t < b and act_score(act, s) / 100 >= threshold]
         grid = sure[0] if sure else a
@@ -2162,7 +2169,7 @@ def scene_proposal(scene_id: str, server: dict, settings: dict, narrow: bool = T
             "scene_tags": [t["name"] for t in scene["tags"]], "run": marker_run(scene_id)}  # fmt: skip
 
 
-MARK_RULES = "m4"  # m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one  # bump when the marker rules change, so Refresh replaces older markers
+MARK_RULES = "m6"  # m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either  # bump when the marker rules change, so Refresh replaces older markers
 
 
 def made_by(settings: dict) -> str:
