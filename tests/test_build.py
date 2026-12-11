@@ -52,3 +52,17 @@ def test_the_development_plugin_is_never_packaged(tmp_path: Path) -> None:
             names = package.namelist()
         assert not [name for name in names if "auto_seek_dev" in name or "auto-seek-dev" in name]
     assert (ROOT / "auto-seek-dev" / "auto-seek-dev.yml").is_file()
+
+
+def test_auto_cover_packages_its_own_files(tmp_path: Path, monkeypatch) -> None:
+    for name in ("PLUGIN_ID", "PLUGIN_NAME", "FILES", "DESCRIPTION", "PLUGIN_DIR", "MANIFEST"):
+        monkeypatch.setattr(build, name, getattr(build, name))  # restored after the test
+    build.use("auto-cover")
+    entry = build.build(tmp_path, "0.1.0", "2026-01-02 03:04:05")
+    with zipfile.ZipFile(tmp_path / "auto-cover.zip") as package:
+        names = set(package.namelist())
+        manifest = package.read("auto-cover.yml").decode()
+    assert names == {*build.FILES, "LICENSE"}
+    assert "version: 0.1.0\n" in manifest and "exec:" in manifest
+    assert entry.startswith("- id: auto-cover\n  name: Auto Cover\n")
+    assert not [name for name in names if name.endswith(".onnx")]  # models are downloaded on first use
