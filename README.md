@@ -96,6 +96,27 @@ use it, copy the folder next to an installed Auto Seek, so that the two folders 
 siblings in Stash's plugins folder, and reload plugins. The integration tests install
 it the same way.
 
+### Auto Cover
+
+`auto-cover/` is a second plugin, **Auto Cover**, in progress and not yet in the
+plugin sources: it picks the best frames of a scene for its cover, on the server.
+**Suggest covers** on the scene page scans the scene live and offers the five best
+frames; the cover is made from the sharpest frame of the same moment within 1.5 s,
+graded (skin-aware white balance, levels and tone curve, a little sharpening) and
+set with the old cover backed up for **Restore**. Two tasks cover a library:
+**Generate missing covers** (scenes without one) and **Replace default covers**
+(also scenes whose cover is the one Stash made itself, the frame at 20 % of the
+scene; scraped or hand-picked covers are left alone). **Improve previews** makes each
+scene's preview video from its best moments (clips spread out, clear of cuts,
+favouring a visible face), in Stash's own format, in place of Stash's or where
+Stash has made none; a setting does the same for new scenes, so previews can
+be left out of Stash's own Generate. Like Auto Seek it downloads
+its models (image, person and grade, about 250 MB) and ONNX Runtime on first use.
+
+```bash
+python scripts/build.py --plugin auto-cover   # dist/auto-cover.zip and dist/auto-cover-index.yml
+```
+
 ### The site
 
 `docs/` is the site at https://mrx-31415.github.io/stash-auto-seek/ (Jekyll, built by

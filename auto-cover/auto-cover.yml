@@ -1,0 +1,62 @@
+name: Auto Cover
+description: Picks the best frames of a scene for its cover, on the server. Suggests five on the scene page, and can cover scenes that have no cover or only Stash's own.
+version: 0.1.0 # x-release-please-version
+url: https://github.com/mrx-31415/stash-auto-seek
+
+exec:
+  - python
+  - "{pluginDir}/auto_cover.py"
+  - "{pluginDir}"
+interface: raw
+errLog: info
+
+ui:
+  javascript:
+    - auto-cover.js
+  css:
+    - auto-cover.css
+
+tasks:
+  - name: Generate missing covers
+    description: Gives every scene without a cover its best frame, newest first, at low priority. Safe to stop; it continues where it left off next time.
+    defaultArgs:
+      op: library
+  - name: Replace default covers
+    description: Also replaces the covers Stash made itself (the frame at 20 % of the scene) with the best frame. Scraped and hand-picked covers are left alone; each replaced cover is backed up and can be restored. Newest first, at low priority; safe to stop.
+    defaultArgs:
+      op: defaults
+
+  - name: Improve previews
+    description: Makes each scene's preview video from its best moments, in Stash's own format, in place of Stash's preview or where there is none (so Stash's Generate can leave previews out). Newest first, at low priority; safe to stop. Stash's Generate with "overwrite" puts its own back; run this again to redo them.
+    defaultArgs:
+      op: previews
+
+hooks:
+  - name: Cover new scenes
+    description: Queues new scenes for a background worker, which covers those still without a cover, or with Stash's own default cover, once the scan is done, and makes their previews. Only with "Cover new scenes" or "Improve previews of new scenes" switched on.
+    triggeredBy:
+      - Scene.Create.Post
+    defaultArgs:
+      op: hook
+
+settings:
+  coverNewScenes:
+    displayName: Cover new scenes
+    description: When a scan adds a scene that ends up without a cover or with the cover Stash makes itself, give it the best frame automatically (a scraped cover is kept). Off by default.
+    type: BOOLEAN
+  improvePreviews:
+    displayName: Improve previews of new scenes
+    description: Make each new scene's preview video from its best moments (as the "Improve previews" task does), a minute after the scan. With this on, untick previews in Stash's scan and Generate options. Off by default.
+    type: BOOLEAN
+  threads:
+    displayName: CPU threads per scene
+    description: How many CPU threads the image model may use while picking. Default 2.
+    type: NUMBER
+  rawCovers:
+    displayName: Use the frame as it is
+    description: Skip the cover grade (white balance, brightness and colour tuned on the skin, a little sharpening) and set the frame exactly as it is in the video, up to 1920 px wide (still the sharpest moment near the pick). Off by default; graded covers are 720 px high.
+    type: BOOLEAN
+  disableDownload:
+    displayName: Don't download the models
+    description: Auto Cover fetches its image model (217 MB), its person model (22 MB), its grade model (11 MB) and an ONNX Runtime build for this server (10–80 MB) the first time it is used. Turn this on to prevent that; Auto Cover then stays unavailable.
+    type: BOOLEAN

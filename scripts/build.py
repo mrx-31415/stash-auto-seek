@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Package the plugin and write its Stash plugin-source index.
+"""Package a plugin and write its Stash plugin-source index.
 
     scripts/build.py          dist/<id>.zip and dist/<id>-index.yml (a release's assets)
     scripts/build.py --dev    the same in dist/dev/, plus dist/dev/index.yml, with a
                               version tagged by the commits since the last release
+    --plugin auto-cover       the same for another plugin of this repository
+                              (default: auto-seek)
 
 The release attaches dist/<id>.zip and dist/<id>-index.yml; the dev plugin
 source on GitHub Pages serves dist/dev/.
@@ -33,6 +35,28 @@ DESCRIPTION = (
 
 PLUGIN_DIR = ROOT / PLUGIN_ID
 MANIFEST = PLUGIN_DIR / f"{PLUGIN_ID}.yml"
+
+# The other plugins this repository packages: id -> (name, files, description).
+# Auto Cover is built on request only; it joins the dev source and the
+# releases once its models are hosted.
+OTHERS = {
+    "auto-cover": (
+        "Auto Cover",
+        ("auto_cover.py", "cover_engine.py", "cover_grade.py", "cover_media.py", "ort_session.py",
+         "auto-cover.js", "auto-cover.css", "auto-cover.yml"),  # fmt: skip
+        "Picks the best frames of a scene for its cover, on your server: suggests five "
+        "on the scene page, and covers scenes that have no cover or only Stash's own.",
+    ),
+}
+
+
+def use(plugin_id: str) -> None:
+    """Point the module's plugin settings at another plugin of this repository."""
+    global PLUGIN_ID, PLUGIN_NAME, FILES, DESCRIPTION, PLUGIN_DIR, MANIFEST
+    PLUGIN_ID = plugin_id
+    PLUGIN_NAME, FILES, DESCRIPTION = OTHERS[plugin_id]
+    PLUGIN_DIR = ROOT / plugin_id
+    MANIFEST = PLUGIN_DIR / f"{plugin_id}.yml"
 
 
 def git(*args: str) -> str:
@@ -102,7 +126,10 @@ def build(directory: Path, plugin_version: str, build_date: str | None = None) -
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dev", action="store_true", help="build the dev source into dist/dev/")
+    parser.add_argument("--plugin", choices=[PLUGIN_ID, *OTHERS], default=PLUGIN_ID)
     args = parser.parse_args()
+    if args.plugin != PLUGIN_ID:
+        use(args.plugin)
     if args.dev:
         out = ROOT / "dist" / "dev"
         (out / "index.yml").write_text(build(out, dev_version()), encoding="utf-8")
