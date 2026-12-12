@@ -103,12 +103,14 @@ MODELS = {
         "url": HF + "auto-seek-acts-pecb16-v2.onnx",
         "sha256": "e44f5f258275de072ecce09d0d2b59569bbe6fa173b9c1f107c5d4505e706cb7",
         "size": 147503082,
-        "id": "acts-pecb16-v2",
+        "id": "acts-pecb16-v3d",
         "embedding": 1024,
+        # v3d: the same model with a timeline head retrained so fingering isn't
+        # called during sex or oral on her, nor breast worship while kissing.
         "head": {
-            "path": "models/auto-seek-acts-pecb16-v2-head.onnx",
-            "url": HF + "auto-seek-acts-pecb16-v2-head.onnx",
-            "sha256": "ed5535d31e96c908555308ae22e9b874accc639482c6aa9e4772a6eb5afd8114",
+            "path": "models/auto-seek-acts-pecb16-v3d-head.onnx",
+            "url": HF + "auto-seek-acts-pecb16-v3d-head.onnx",
+            "sha256": "26efe3b8e88ee1d096d85139dde61742c0f68220c9d59671e1f4f390a659c260",
             "size": 4254948,
         },
     },
@@ -1844,9 +1846,14 @@ MARK_POSITIONS = ("cowgirl", "missionary", "doggy style", "prone bone", "side/sp
 FINISH = ("facial", "in mouth", "on body", "creampie")
 # Acts shown on the timeline but not written as markers, because a seed check
 # found most of their markers wrong: handjob (12 of 16; the model still calls
-# blowjob with her hand on him "handjob"), fingering (8 of 11) and breast
-# worship (4 of 5).
-UNMARKED = ("handjob", "fingering", "breast worship")
+# blowjob with her hand on him "handjob") and fingering (23 of 37 even with the
+# acts-pecb16-v3d head: mostly fingers during sex or oral on her).
+UNMARKED = ("handjob", "fingering")
+# Acts written as markers only when they start strongly: the mean score on the
+# grid frames at the marker's start and 10 and 20 s on. Breast worship: weak
+# starts were mostly her own hands or kissing; with this, 28 of 33 markers on
+# fresh seed scenes were right (against about half without).
+START_FLOOR = {"breast worship": 0.80}
 # The four finishes look alike in the seconds around a cum shot, so the model
 # often scores several at once. The timeline and markers show one act for
 # them, scored as the most likely finish; the likeliest kind goes on its
@@ -2035,6 +2042,8 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
         b = min(b, duration)
         sure = [t for t, s in rows if a <= t < b and act_score(act, s) / 100 >= threshold]
         grid = sure[0] if sure else a
+        if act in START_FLOOR and start_strength(rows, act, grid) < START_FLOOR[act]:
+            continue
         before = [t for t, s in rows if t < grid and act_score(act, s) / 100 < threshold]
         lo = before[-1] if before and before[-1] >= grid - spacing - 0.01 and not fallback else None
         start = refined.get((act, round(grid, 2)), grid)
@@ -2052,6 +2061,13 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
                 m["doubt"] = True
     markers.sort(key=lambda m: (m["from"], m["to"]))
     return markers
+
+
+def start_strength(rows: list, act: str, start: float) -> float:
+    """An act's mean score on the frames at `start` and 10 and 20 s on (those
+    the scan has; 0 if none)."""
+    scores = [act_score(act, s) / 100 for t, s in rows if any(abs(t - start - d) < 0.01 for d in (0, 10, 20))]
+    return sum(scores) / len(scores) if scores else 0.0
 
 
 def finish_fallback(rows: list, duration: float, spacing: float) -> list:
@@ -2169,7 +2185,7 @@ def scene_proposal(scene_id: str, server: dict, settings: dict, narrow: bool = T
             "scene_tags": [t["name"] for t in scene["tags"]], "run": marker_run(scene_id)}  # fmt: skip
 
 
-MARK_RULES = "m6"  # m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either  # bump when the marker rules change, so Refresh replaces older markers
+MARK_RULES = "m7"  # m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
 
 
 def made_by(settings: dict) -> str:
