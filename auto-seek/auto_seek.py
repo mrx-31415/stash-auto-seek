@@ -76,7 +76,7 @@ WORKER_LOCK_PATH = os.path.join(DATA_DIR, "worker.lock")
 # RGB bytes in, each with a timeline head that reads a frame together with the
 # frames 10 s either side. Pinned to a commit of
 # https://huggingface.co/mrx-31415/auto-seek.
-HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/a9f55983ec30cc3f666c4688de2d91bbe4d77ac8/"
+HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/168afef2e8c430cc6fdaa4aa5cd5a92e343df5a7/"
 MODELS = {
     # v2: CLIP ViT-B/32 (LAION-2B) trained on the current hand-checked frames
     # (AUC .785 against .763 for v1), its patch layer kept in float.
