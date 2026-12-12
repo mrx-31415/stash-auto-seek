@@ -1502,7 +1502,7 @@ def test_patchy_blocks_are_not_markers(backend):
     assert [(m["act"], m["from"]) for m in markers] == [("oral on him", 900), ("titjob", 1400)]
 
 
-@pytest.mark.parametrize("act", ["handjob", "fingering", "breast worship"])
+@pytest.mark.parametrize("act", ["handjob", "fingering"])
 def test_an_unmarked_act_shows_on_the_timeline_but_is_no_marker(backend, act):
     hj, oral = backend.ACTS.index(act), backend.ACTS.index("oral on him")
     frames = []
@@ -1515,6 +1515,19 @@ def test_an_unmarked_act_shows_on_the_timeline_but_is_no_marker(backend, act):
     assert (act, 300, 500) in backend.act_blocks(rows, 1800, 10, 0.8)
     markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
     assert [(m["act"], m["from"]) for m in markers] == [("oral on him", 600)]
+
+
+@pytest.mark.parametrize(("start", "act_marked"), [((95, 90, 85), True), ((85, 70, 70), False)])
+def test_breast_worship_is_a_marker_only_when_it_starts_strongly(backend, start, act_marked):
+    bw, oral = backend.ACTS.index("breast worship"), backend.ACTS.index("oral on him")
+    frames = []
+    for t in range(0, 1800, 10):
+        a = [1] * len(backend.ACTS)
+        a[bw] = start[(t - 300) // 10] if 300 <= t < 330 else 90 if 330 <= t < 500 else 1
+        a[oral] = 95 if 600 <= t < 900 else 1
+        frames.append([t, a])
+    markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
+    assert [(m["act"], m["from"]) for m in markers] == [("breast worship", 300)] * act_marked + [("oral on him", 600)]
 
 
 def test_worker_hands_over_after_an_update(backend, monkeypatch):
