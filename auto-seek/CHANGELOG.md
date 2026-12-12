@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.5.0...auto-seek-v0.6.0) (2026-12-12)
+
+
+### Features
+
+* add act markers from the whole-scene scan ([#45](https://github.com/mrx-31415/stash-auto-seek/issues/45)) ([6d06eaa](https://github.com/mrx-31415/stash-auto-seek/commit/6d06eaa33e0d09a7847a263c7401224252502af4))
+* bring back breast worship markers with a retrained timeline head ([#49](https://github.com/mrx-31415/stash-auto-seek/issues/49)) ([3a4c44b](https://github.com/mrx-31415/stash-auto-seek/commit/3a4c44b8c45b805144fe9bd18ec8daf2cb0a2da5))
+
+
+### Bug Fixes
+
+* stop writing handjob, fingering and breast worship markers ([#47](https://github.com/mrx-31415/stash-auto-seek/issues/47)) ([e5bfd01](https://github.com/mrx-31415/stash-auto-seek/commit/e5bfd0138df8464b2824028ea4a00227a36da04e))
+
 ## [0.5.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.4.2...auto-seek-v0.5.0) (2026-12-07)
 
 
