@@ -890,6 +890,26 @@ def cache() -> sqlite3.Connection:
             PRAGMA user_version = 8;
             """
         )
+    if version < 9:
+        # Runs: a set of scenes the viewer asked to mark in one go (a Stash
+        # filter or a selection), so their progress is one count and what
+        # each run wrote can be found again (marker_run.run_id).
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS run (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '{}',
+                markers INTEGER NOT NULL,
+                tags INTEGER NOT NULL,
+                total INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            ALTER TABLE marker_queue ADD COLUMN run_id INTEGER;
+            ALTER TABLE marker_run ADD COLUMN run_id INTEGER;
+            PRAGMA user_version = 9;
+            """
+        )
     return connection
 
 
@@ -2545,6 +2565,11 @@ def finish_queued(scene_id: str, state: str, result: dict) -> None:
         connection.execute(
             "UPDATE marker_queue SET state = ?, result = ? WHERE scene_id = ?", (state, json.dumps(result), scene_id)
         )
+        if result.get("markers") or result.get("tags"):  # what this scene got came from its run
+            connection.execute(
+                "UPDATE marker_run SET run_id = (SELECT run_id FROM marker_queue WHERE scene_id = ?) WHERE scene_id = ?",
+                (scene_id, scene_id),
+            )
 
 
 def auto_marks(scene_id: str, server: dict, settings: dict, markers: bool = False, tags: bool = False) -> dict:
@@ -2647,6 +2672,90 @@ def bulk_marks(args: dict, server: dict) -> dict:
         )
     start_worker(server)
     return bulk_status({"ids": ids}, server)
+
+
+FIND_IDS = "query AutoSeekFilter($f: SceneFilterType, $ff: FindFilterType) { findScenes(scene_filter: $f, filter: $ff) { count scenes { id } } }"
+
+
+def run_scenes(args: dict, server: dict) -> list[str]:
+    """The scenes a run is about: the listed `ids`, or every scene a Stash
+    scene filter matches (`scene_filter` as the Scenes page builds it, with
+    its search text `q`), in the list's order."""
+    if args.get("ids") is not None:
+        return list(dict.fromkeys(str(int(i)) for i in args["ids"]))
+    find = {"per_page": -1}
+    if args.get("q"):
+        find["q"] = str(args["q"])
+    for key in ("sort", "direction"):
+        if args.get(key):
+            find[key] = args[key]
+    data = stash_query(server, FIND_IDS, {"f": args.get("scene_filter") or {}, "ff": find})
+    return list(dict.fromkeys(s["id"] for s in data["findScenes"]["scenes"]))
+
+
+def filter_check(args: dict, server: dict) -> dict:
+    """Op "filter_check": what a run over a filter (or selection) would do:
+    how many scenes, how many scanned already and how many marked before."""
+    return bulk_check({"ids": run_scenes(args, server)}, server)
+
+
+def start_run(args: dict, server: dict) -> dict:
+    """Op "start_run": queue a filter's (or selection's) scenes as one run
+    for the background worker, which scans any not scanned yet and marks them."""
+    ids = run_scenes(args, server)
+    markers, tags = bool(args.get("markers", True)), bool(args.get("tags", False))
+    if not ids:
+        raise ValueError("No scenes match")
+    if not timeline_on(settings_now(server)):
+        raise ValueError('Markers come from the whole-scene scan, which is off ("Don\'t scan whole scenes")')
+    source = {k: args[k] for k in ("scene_filter", "q", "sort", "direction") if args.get(k)} if args.get("ids") is None else {"ids": len(ids)}
+    name = str(args.get("name") or "").strip()[:120] or f"{len(ids)} scene{'' if len(ids) == 1 else 's'}"
+    with contextlib.closing(cache()) as connection, connection:
+        run_id = connection.execute(
+            "INSERT INTO run (name, source, markers, tags, total, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (name, json.dumps(source), int(markers), int(tags), len(ids), now()),
+        ).lastrowid
+        connection.executemany(
+            "INSERT OR REPLACE INTO marker_queue (scene_id, markers, tags, added_at, state, result, run_id) VALUES (?, ?, ?, ?, 'queued', NULL, ?)",
+            [(i, int(markers), int(tags), now(), run_id) for i in ids],
+        )
+        connection.executemany(
+            "INSERT INTO pending (scene_id, added_at, priority) VALUES (?, ?, 1) "
+            "ON CONFLICT(scene_id) DO UPDATE SET priority = max(priority, 1)",
+            [(i, now()) for i in ids],
+        )
+    start_worker(server)
+    return run_status({"run_id": run_id}, server)
+
+
+def run_status(args: dict, server: dict) -> dict:
+    """Op "run_status": one run's progress, counted in the database (not per
+    scene): queued / done / failed scenes and the markers and tags added."""
+    run_id = int(args["run_id"])
+    with contextlib.closing(cache()) as connection:
+        row = connection.execute("SELECT id, name, markers, tags, total, created_at FROM run WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"No run {run_id}")
+        rows = connection.execute("SELECT state, result FROM marker_queue WHERE run_id = ?", (run_id,)).fetchall()
+    count = {"queued": 0, "done": 0, "failed": 0}
+    added = {"markers": 0, "tags": 0}
+    for state, result in rows:
+        count[state] = count.get(state, 0) + 1
+        if result:
+            out = json.loads(result)
+            added = {k: added[k] + int(out.get(k) or 0) for k in added}
+    # Scenes a later run took over count as finished here.
+    moved = max(0, row[4] - len(rows))
+    return {"run_id": row[0], "name": row[1], "markers": bool(row[2]), "tags": bool(row[3]), "total": row[4], "created_at": row[5],
+            "queued": count["queued"], "done": count["done"] + moved, "failed": count["failed"], "added": added,
+            "finished": count["queued"] == 0}  # fmt: skip
+
+
+def runs_view(args: dict, server: dict) -> dict:
+    """Op "runs": the latest runs, newest first, each with its progress."""
+    with contextlib.closing(cache()) as connection:
+        ids = [r[0] for r in connection.execute("SELECT id FROM run ORDER BY id DESC LIMIT ?", (int(args.get("limit") or 20),))]
+    return {"runs": [run_status({"run_id": i}, server) for i in ids]}
 
 
 def bulk_check(args: dict, server: dict) -> dict:
@@ -3398,6 +3507,10 @@ OPERATIONS = {
     "bulk_markers": bulk_marks,
     "bulk_status": bulk_status,
     "bulk_check": bulk_check,
+    "filter_check": filter_check,
+    "start_run": start_run,
+    "run_status": run_status,
+    "runs": runs_view,
     "markers_task": markers_task,
     "refresh_markers_task": refresh_task,
     "remove_markers_task": remove_task,

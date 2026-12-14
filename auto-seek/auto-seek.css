@@ -1631,3 +1631,9 @@
   font-size: 13px;
   opacity: 0.8;
 }
+
+.auto-seek-bulk .auto-seek-bulk-note {
+  margin: 0.4rem 0 0;
+  font-size: 0.8rem;
+  opacity: 0.7;
+}

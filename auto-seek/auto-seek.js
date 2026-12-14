@@ -1915,17 +1915,26 @@
   // The scene list's selection, from its props (Stash's SceneList), for the
   // ⋯ menu's Auto Seek items. Arguments pass through untouched.
   let listSelection = null;
+  let listFilter = null;
   window.PluginApi?.patch?.before?.("SceneList", function (...args) {
     if (args[0]?.selectedIds instanceof Set) listSelection = args[0].selectedIds;
+    if (typeof args[0]?.filter?.makeFilter === "function") listFilter = args[0].filter;
     return args;
   });
+
+  // What a run over the list's current filter asks the backend for: Stash's
+  // own scene filter and search text, in the list's order.
+  function filterLook(filter) {
+    const find = typeof filter.makeFindFilter === "function" ? filter.makeFindFilter() : {};
+    return { scene_filter: filter.makeFilter(), q: find.q || undefined, sort: find.sort || undefined, direction: find.direction || undefined };
+  }
 
   // The ⋯ menu of a scene list: two items while scenes are selected.
   document.addEventListener?.("click", (event) => {
     if (!event.target.closest?.(".dropdown-toggle")) return;
     setTimeout(() => {
       const menu = document.querySelector(".scene-list-operations-dropdown.show");
-      if (!menu || menu.querySelector(".auto-seek-bulk-item") || !listSelection?.size) return;
+      if (!menu || menu.querySelector(".auto-seek-bulk-item") || (!listSelection?.size && !listFilter)) return;
       const item = (text, action) => {
         const link = document.createElement("a");
         link.href = "#";
@@ -1935,14 +1944,87 @@
           click.preventDefault();
           menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
           document.body.click();
-          action([...listSelection]);
+          action(listSelection ? [...listSelection] : []);
         });
         return link;
       };
-      menu.appendChild(item("Auto Seek: add markers…", (ids) => bulkSheet(ids)));
-      menu.appendChild(item("Auto Seek: remove its markers", (ids) => bulkRemove(ids)));
+      if (listSelection?.size) {
+        menu.appendChild(item("Auto Seek: add markers…", (ids) => bulkSheet(ids)));
+        menu.appendChild(item("Auto Seek: remove its markers", (ids) => bulkRemove(ids)));
+      }
+      if (listFilter) {
+        const filter = listFilter;
+        menu.appendChild(item("Auto Seek: add markers to this filter…", () => filterSheet(filterLook(filter))));
+      }
     }, 0);
   }, true);
+
+  // Every scene the list's filter matches (not only the page shown), as one
+  // run the background worker goes through; its progress is one count.
+  async function filterSheet(look) {
+    const bar = bulkBar();
+    bar.innerHTML = '<p><span class="auto-seek-mk-spin" aria-hidden="true"></span>Counting the scenes in this filter…</p>';
+    let check;
+    try {
+      check = await operation({ op: "filter_check", ...look });
+    } catch (error) {
+      bar.innerHTML = `<p>Couldn't read the filter: ${escapeHtml(error.message)}</p><div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-close">Close</button></div>`;
+      bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+      return;
+    }
+    const unscanned = check.total - check.scanned;
+    const minutes = Math.round(unscanned * 2);
+    bar.innerHTML =
+      `<h3>Add Auto Seek markers to all ${plural(check.total, "scene")} in this filter</h3>` +
+      (check.timeline === false ? '<p>The whole-scene scan is off ("Don\'t scan whole scenes"); markers come from it.</p>' :
+        `<p>${check.scanned} scanned already.${unscanned ? ` ${unscanned} ${unscanned === 1 ? "needs" : "need"} a whole-scene scan first, in the background (roughly ${minutes < 90 ? `${minutes} min` : `${Math.round(minutes / 60)} h`} with the accurate model).` : ""}` +
+        `${check.marked ? ` ${check.marked} ${check.marked === 1 ? "was" : "were"} marked before and ${check.marked === 1 ? "gets" : "get"} no more.` : ""}</p>`) +
+      '<div class="auto-seek-bulk-opts"><label><input type="checkbox" class="auto-seek-bulk-m" checked> Markers</label><label><input type="checkbox" class="auto-seek-bulk-t"> Scene tags</label></div>' +
+      '<div class="auto-seek-bulk-foot"><button type="button" class="btn btn-primary auto-seek-bulk-go">Start</button><button type="button" class="btn btn-secondary auto-seek-bulk-close">Cancel</button></div>';
+    bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+    const go = bar.querySelector(".auto-seek-bulk-go");
+    go.disabled = check.timeline === false || check.total === 0;
+    bar.addEventListener("change", () => { go.disabled = check.timeline === false || check.total === 0 || !bar.querySelector(".auto-seek-bulk-m").checked && !bar.querySelector(".auto-seek-bulk-t").checked; });
+    go.addEventListener("click", () => followRun(bar, { op: "start_run", ...look, name: `Filter · ${plural(check.total, "scene")}`,
+      markers: bar.querySelector(".auto-seek-bulk-m").checked, tags: bar.querySelector(".auto-seek-bulk-t").checked }));
+  }
+
+  // A run's progress: queued scenes left, markers added so far.
+  async function followRun(bar, start) {
+    bar.innerHTML = '<p class="auto-seek-bulk-tally">Added <b class="auto-seek-bulk-n">0</b> markers · <span class="auto-seek-bulk-d">0</span> of ' +
+      '<span class="auto-seek-bulk-t2">…</span> scenes</p><div class="auto-seek-bulk-track"><i></i></div><p class="auto-seek-bulk-note">It goes on in the background; you can leave this page.</p>' +
+      '<div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-close">Hide</button></div>';
+    bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+    let run;
+    try {
+      run = await operation(start);
+    } catch (error) {
+      bar.querySelector("p").textContent = `Couldn't start: ${error.message}`;
+      return;
+    }
+    let shown = -1;
+    while (bar.isConnected) {
+      const finished = run.done + run.failed;
+      bar.querySelector(".auto-seek-bulk-t2").textContent = String(run.total);
+      bar.querySelector(".auto-seek-bulk-d").textContent = String(finished);
+      const n = bar.querySelector(".auto-seek-bulk-n");
+      if (n && run.added.markers !== shown) { n.textContent = String(run.added.markers); if (shown >= 0) bump(n); shown = run.added.markers; }
+      bar.querySelector(".auto-seek-bulk-track i")?.style.setProperty("--as-p", String(finished / Math.max(1, run.total)));
+      if (run.finished) break;
+      await sleep(5000);
+      try {
+        run = await operation({ op: "run_status", run_id: run.run_id });
+      } catch {
+        await sleep(5000);
+      }
+    }
+    if (!bar.isConnected) return;
+    bar.classList.add("is-done");
+    bar.innerHTML = `<p class="auto-seek-bulk-tally">Added <b>${plural(run.added.markers, "marker")}</b>${run.added.tags ? ` and ${plural(run.added.tags, "scene tag")}` : ""} to ${plural(run.total, "scene")}` +
+      `${run.failed ? ` · ${run.failed} couldn't be scanned` : ""}.</p><div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-close">Close</button></div>`;
+    burst(bar.querySelector("b"), ["#ffb81f", "#5b9dff", "#ff5fa2", "#b98cff", "#2dd4bf"]);
+    bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
+  }
 
   function sceneCards(ids) {
     const cards = new Map();
@@ -1979,7 +2061,7 @@
       `<h3>Add Auto Seek markers to ${plural(check.total, "scene")}</h3>` +
       (check.timeline === false ? '<p>The whole-scene scan is off ("Don\'t scan whole scenes"); markers come from it.</p>' :
         `<p>${check.scanned} scanned already.${unscanned ? ` ${unscanned} ${unscanned === 1 ? "needs" : "need"} a whole-scene scan first, a few minutes each in the background.` : ""}` +
-        `${check.marked ? ` ${check.marked} had their markers before and get no more.` : ""} Acts already marked, and a mid-scene finish when there is one near the end, are skipped.</p>`) +
+        `${check.marked ? ` ${check.marked} ${check.marked === 1 ? "was" : "were"} marked before and ${check.marked === 1 ? "gets" : "get"} no more.` : ""} Acts already marked, and a mid-scene finish when there is one near the end, are skipped.</p>`) +
       '<div class="auto-seek-bulk-opts"><label><input type="checkbox" class="auto-seek-bulk-m" checked> Markers</label><label><input type="checkbox" class="auto-seek-bulk-t"> Scene tags</label></div>' +
       '<div class="auto-seek-bulk-foot"><button type="button" class="btn btn-primary auto-seek-bulk-go">Start</button><button type="button" class="btn btn-secondary auto-seek-bulk-close">Cancel</button></div>';
     bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());

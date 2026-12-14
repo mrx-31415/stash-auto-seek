@@ -1471,6 +1471,45 @@ def test_markers_added_after_a_scan_once_and_taken_back(backend, monkeypatch):
     assert stash.markers == []
 
 
+def test_a_run_marks_every_scene_a_stash_filter_matches(backend, monkeypatch):
+    # The Scenes page's filter (Stash's own scene_filter and search text) picks
+    # the scenes; the run's progress is one count and its markers remember it.
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        return acts
+
+    settings = {"onlyTag": "Favourite"}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    asked = []
+
+    def query(server, q, variables):
+        if "AutoSeekFilter" in q:
+            asked.append(variables)
+            return {"findScenes": {"count": 2, "scenes": [{"id": "1"}, {"id": "2"}]}}
+        return stash(server, q, variables)
+
+    monkeypatch.setattr(backend, "stash_query", query)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    look = {"scene_filter": {"studios": {"value": ["7"], "modifier": "INCLUDES"}}, "q": "beach"}
+    assert backend.filter_check(look, {}) == {"total": 2, "scanned": 0, "marked": 0, "timeline": True}
+    assert asked[-1] == {"f": look["scene_filter"], "ff": {"per_page": -1, "q": "beach"}}
+    out = backend.start_run({**look, "name": "Beach", "markers": True}, {})
+    assert {k: out[k] for k in ("name", "total", "queued", "done", "finished")} == {"name": "Beach", "total": 2, "queued": 2, "done": 0, "finished": False}
+    backend.work_on("1", {}, settings)
+    backend.finish_queued("2", "failed", {"markers": 0, "tags": 0, "error": "gone"})
+    status = backend.run_status({"run_id": out["run_id"]}, {})
+    assert {k: status[k] for k in ("queued", "done", "failed", "added", "finished")} == {
+        "queued": 0, "done": 1, "failed": 1, "added": {"markers": 1, "tags": 0}, "finished": True}  # fmt: skip
+    assert backend.marker_run("1")["markers"] and backend.cache().execute("SELECT run_id FROM marker_run WHERE scene_id = '1'").fetchone()[0] == out["run_id"]
+    assert [r["name"] for r in backend.runs_view({}, {})["runs"]] == ["Beach"]
+    # A later run over the same scene takes it over; the first still counts it as finished.
+    second = backend.start_run({"ids": ["1"]}, {})
+    assert second["name"] == "1 scene" and backend.run_status({"run_id": out["run_id"]}, {})["done"] == 1
+
+
 def test_scenes_page_selection_marks_after_the_scan(backend, monkeypatch):
     def acts_at(t):
         acts = [0.01] * len(backend.ACTS)
