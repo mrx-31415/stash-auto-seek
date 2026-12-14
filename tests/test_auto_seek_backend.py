@@ -1682,30 +1682,54 @@ def test_breast_worship_is_a_marker_only_when_it_starts_strongly(backend, start,
 
 
 def test_a_subact_with_its_own_bar_needs_that_score(backend, monkeypatch):
-    # Standing doggy is tagged only from .7 (a fresh check: 87% right there, 56% between .5 and .7).
+    # Standing doggy counts only from .7 (a fresh check: 87% right there, 56% between .5 and .7).
     monkeypatch.setitem(backend.ACT_INFO, "standing doggy", {**backend.ACT_INFO["standing doggy"], "use": "marker"})
     assert backend.ACT_INFO["standing doggy"]["bar"] == 0.7
     dg, sd = backend.ACTS.index("doggy style"), backend.ACTS.index("standing doggy")
     def kind(score):
         rows = [(float(t), [95 if j == dg else score if j == sd else 1 for j in range(len(backend.ACTS))]) for t in range(600, 900, 10)]
-        return backend.subact_kind(rows, "doggy style", 600, 900)
+        marker = {"act": "doggy style", "from": 600, "to": 900, "grid": 600, "lo": None, "doubt": False}
+        assert backend.subact_stretches(rows, "doggy style", 600, 900, 10) == []  # not split out: a second tag (7/15 as its own marker)
+        return backend.split_subacts(rows, marker, 10, 0.8)[0].get("kind")
     assert kind(65) is None and kind(75) == "standing doggy"
 
 
-@pytest.mark.parametrize(("use", "rc", "kind"), [("marker", 80, "reverse cowgirl"), ("marker", 20, None), ("timeline", 80, None)])
-def test_a_subact_is_a_second_tag_on_its_parents_marker(backend, monkeypatch, use, rc, kind):
-    # Reverse cowgirl is never a marker of its own; as a marked subact, a
-    # cowgirl block where it scores high enough gets it as the marker's kind.
+@pytest.mark.parametrize(("use", "rc", "spans"), [
+    ("marker", 80, [("cowgirl", 600), ("reverse cowgirl", 700), ("cowgirl", 800)]),
+    ("marker", 20, [("cowgirl", 600)]),
+    ("timeline", 80, [("cowgirl", 600)]),
+])
+def test_a_subact_is_a_marker_of_its_own_inside_its_parents_block(backend, monkeypatch, use, rc, spans):
+    # Reverse cowgirl in the middle of a cowgirl block: its own marker over its
+    # stretch, the cowgirl marker split around it (a timeline-only subact, or
+    # one below its bar, leaves the block whole).
     monkeypatch.setitem(backend.ACT_INFO, "reverse cowgirl", {**backend.ACT_INFO["reverse cowgirl"], "use": use})
     cg, r = backend.ACTS.index("cowgirl"), backend.ACTS.index("reverse cowgirl")
     frames = []
     for t in range(0, 1800, 10):
         a = [1] * len(backend.ACTS)
         a[cg] = 95 if 600 <= t < 900 else 1
-        a[r] = rc if 600 <= t < 900 else 1
+        a[r] = rc if 700 <= t < 800 else 1
         frames.append([t, a])
     markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
-    assert [(m["act"], m["from"], m.get("kind")) for m in markers] == [("cowgirl", 600, kind)]
+    assert [(m["act"], m["from"]) for m in markers] == spans
+    assert markers[-1]["to"] == 900
+
+
+def test_a_subacts_stretches_close_together_are_one(backend, monkeypatch):
+    # Two weaker frames in the middle (the head dips, she hasn't turned): one
+    # stretch; a single frame at the bar is not enough for a marker.
+    monkeypatch.setitem(backend.ACT_INFO, "reverse cowgirl", {**backend.ACT_INFO["reverse cowgirl"], "use": "marker"})
+    cg, r = backend.ACTS.index("cowgirl"), backend.ACTS.index("reverse cowgirl")
+    def parts(scores):
+        rows = []
+        for n, t in enumerate(range(1000, 1100, 10)):
+            a = [1] * len(backend.ACTS)
+            a[cg], a[r] = 95, scores[n] if n < len(scores) else 1
+            rows.append((float(t), a))
+        return backend.subact_stretches(rows, "cowgirl", 1000, 1100, 10)
+    assert parts([80, 82, 24, 17, 80, 89, 82]) == [("reverse cowgirl", 1000.0, 1070.0)]
+    assert parts([80, 1, 1, 1, 1, 1, 1]) == []
 
 
 def test_worker_hands_over_after_an_update(backend, monkeypatch):

@@ -161,12 +161,16 @@
   // [time, [percent per act] or null]; each row gets its [time, score] pairs.
   // Given the lanes' `threshold` (and spacing, duration), a start the lane
   // shows no block near becomes its first block's start (see clearFirst).
-  function timelineRows({ acts = [], frames = [], firsts = {}, refined = [] }, floor = 0.5, threshold = null, spacing = 10, duration = Infinity) {
+  function timelineRows({ acts = [], frames = [], firsts = {}, refined = [], grid_only = [] }, floor = 0.5, threshold = null, spacing = 10, duration = Infinity) {
     const sorted = frames.filter(([, scores]) => scores).sort((a, b) => a[0] - b[0]);
+    const onGrid = sorted.filter(([time]) => Math.abs(time / spacing - Math.round(time / spacing)) < 1e-6);
+    const gridOnly = new Set(grid_only);
     const rows = [];
     acts.forEach((name, j) => {
       if (j === 0) return; // "nothing yet"
-      const points = sorted.map(([time, scores]) => [time, scores[j] / 100]);
+      // Acts only the timeline head scores read 0 on the frames a start search
+      // added between grid points: those frames are left out of their lanes.
+      const points = (gridOnly.has(name) ? onGrid : sorted).map(([time, scores]) => [time, scores[j] / 100]);
       const top = points.reduce((best, point) => (!best || point[1] > best[1] ? point : best), null);
       const peak = top ? top[1] : 0;
       const first = threshold == null ? firsts[name] : clearFirst(points, firsts[name], threshold, floor, spacing, duration, refined, name);

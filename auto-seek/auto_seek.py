@@ -193,12 +193,12 @@ MODEL_ACT_TABLE = (
 )  # fmt: skip
 EXTRA_ACT_TABLE = (
     ("fingers during sex", "Fingers during sex", "#0e9aa7", "timeline"),
-    ("reverse cowgirl", "Reverse cowgirl", "#2b6cc4", "marker", {"parent": "cowgirl", "tags": ["Reverse Cowgirl"]}),
+    ("reverse cowgirl", "Reverse cowgirl", "#2b6cc4", "marker", {"parent": "cowgirl", "tags": ["Reverse Cowgirl"], "split": True}),
     ("standing doggy", "Standing doggy", "#7d98e6", "marker", {"parent": "doggy style", "tags": ["Standing Doggy Style", "Standing Doggy"], "bar": 0.7}),
     ("deepthroat", "Deepthroat", "#e89a10", "timeline", {"parent": "oral on him", "tags": ["Deepthroat"]}),
     ("face fuck", "Face fuck", "#c98a1a", "timeline", {"parent": "oral on him", "tags": ["Face Fuck"]}),
     ("blowjob with hand", "Blowjob with hand", "#f2c94c", "timeline", {"parent": "oral on him", "tags": ["Blowjob with Hand"]}),
-    ("face sitting", "Face sitting", "#b87503", "marker", {"parent": "oral on her", "tags": ["Face Sitting"]}),
+    ("face sitting", "Face sitting", "#b87503", "marker", {"parent": "oral on her", "tags": ["Face Sitting"], "split": True}),
     ("self-touch", "Self-touch", "#7cc423", "timeline", {"tags": ["Self-touch"]}),
 )  # fmt: skip
 MODEL_ACTS = tuple(row[0] for row in MODEL_ACT_TABLE)
@@ -2010,18 +2010,6 @@ def shown_firsts(firsts: dict) -> dict:
     return out
 
 
-def subact_kind(rows: list, act: str, a: float, b: float) -> str | None:
-    """The subact a block of `act` from `a` to `b` most likely is (its mean
-    score over the block), if one of its marked subacts reaches SUBACT_BAR."""
-    kids = [k for k in SUBACTS.get(act, ()) if ACT_INFO[k]["use"] == "marker"]
-    inside = [s for t, s in rows if a <= t < b]
-    if not kids or not inside:
-        return None
-    mean = {k: sum(s[ACT_INDEX[k]] for s in inside) / len(inside) / 100 for k in kids}
-    best = max(kids, key=mean.get)
-    return best if mean[best] >= ACT_INFO[best].get("bar", SUBACT_BAR) else None
-
-
 def finish_kind(rows: list, a: float, b: float) -> str:
     """The finish a cum shot block from `a` to `b` most likely is."""
     inside = [s for t, s in rows if a <= t < b] or [s for _, s in rows]
@@ -2167,9 +2155,7 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
         marker = {"act": act, "from": start, "to": b, "grid": grid, "lo": lo, "doubt": False}
         if act == CUMSHOT:
             marker.update({"from": max(0.0, start - FINISH_LEAD_S), "kind": finish_kind(rows, a, b)})
-        elif kind := subact_kind(rows, act, a, b):
-            marker["kind"] = kind
-        markers.append(marker)
+        markers += split_subacts(rows, marker, spacing, threshold)
     # A finish mid-scene with another near the end: the late one is the likelier
     # (hold set: wrong finishes 10 -> 8, the user's scenes 6 -> 1), so the early
     # one waits for a tick in Add markers.
@@ -2180,6 +2166,76 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
                 m["doubt"] = True
     markers.sort(key=lambda m: (m["from"], m["to"]))
     return markers
+
+
+SUBACT_MIN_FRAMES = 2  # grid frames at a subact's bar (a one-frame gap bridged) before it gets a marker of its own
+SPLIT_MIN_S = 30  # a parent piece left shorter than this by a split goes
+SUBACT_JOIN_S = 30  # a subact's stretches this close together are one
+
+
+def subact_stretches(rows: list, act: str, a: float, b: float, spacing: float) -> list:
+    """Inside a block of `act`, the stretches where one of its marked
+    subacts holds: (subact, from, to), on grid frames only (frames the
+    start search added have no subact scores)."""
+    kids = [k for k in SUBACTS.get(act, ()) if ACT_INFO[k]["use"] == "marker" and ACT_INFO[k].get("split")]
+    grid = [(t, s) for t, s in rows if a <= t < b and abs(t / spacing - round(t / spacing)) < 1e-6]
+    if not kids or not grid:
+        return []
+    best = []  # per grid frame: the subact at its bar with the highest score, or None
+    for t, s in grid:
+        on = [(s[ACT_INDEX[k]], k) for k in kids if s[ACT_INDEX[k]] >= ACT_INFO[k].get("bar", SUBACT_BAR) * 100]
+        best.append(max(on)[1] if on else None)
+    out, i = [], 0
+    while i < len(grid):
+        kid = best[i]
+        if kid is None:
+            i += 1
+            continue
+        j, hits = i, 1
+        while j + 1 < len(grid) and (best[j + 1] == kid or (j + 2 < len(grid) and best[j + 2] == kid and best[j + 1] is None)):
+            j += 1
+            hits += best[j] == kid
+        if hits >= SUBACT_MIN_FRAMES:
+            start, end = grid[i][0], min(b, grid[j][0] + spacing)
+            if out and out[-1][0] == kid and start - out[-1][2] <= SUBACT_JOIN_S:
+                start = out.pop()[1]  # the same subact again soon after: one stretch
+            out.append((kid, start, end))
+        i = j + 1
+    return out
+
+
+def split_subacts(rows: list, marker: dict, spacing: float, threshold: float) -> list:
+    """A parent act's marker with its subacts' stretches as markers of their
+    own, the parent's marker split around them (pieces under SPLIT_MIN_S go)."""
+    parts = subact_stretches(rows, marker["act"], marker["from"], marker["to"], spacing)
+    if not parts:
+        return [tag_subact(rows, marker)]
+    out, at = [], marker["from"]
+    for kid, a, b in parts:
+        if a - at >= SPLIT_MIN_S:
+            out.append({**marker, "from": at, "to": a} if at == marker["from"] else
+                       {"act": marker["act"], "from": at, "to": a, "grid": at, "lo": None, "doubt": False})
+        out.append({"act": kid, "from": a, "to": b, "grid": a, "lo": None, "doubt": False})
+        at = b
+    if marker["to"] - at >= SPLIT_MIN_S:
+        later = [t for t, s in rows if at <= t < marker["to"] and act_score(marker["act"], s) / 100 >= threshold]
+        start = later[0] if later else at
+        out.append({"act": marker["act"], "from": start, "to": marker["to"], "grid": start, "lo": None, "doubt": False})
+    return [tag_subact(rows, m) for m in out]
+
+
+def tag_subact(rows: list, marker: dict) -> dict:
+    """A parent act's marker with a subact that isn't split out (its "split"
+    off: standing doggy, as a marker of its own 7/15 right, as a tag 3/3) as
+    its kind, a second tag: when its mean score over the marker reaches its bar."""
+    act, a, b = marker["act"], marker["from"], marker["to"]
+    kids = [k for k in SUBACTS.get(act, ()) if ACT_INFO[k]["use"] == "marker" and not ACT_INFO[k].get("split")]
+    inside = [s for t, s in rows if a <= t < b]
+    if not kids or not inside:
+        return marker
+    mean = {k: sum(s[ACT_INDEX[k]] for s in inside) / len(inside) / 100 for k in kids}
+    best = max(kids, key=mean.get)
+    return {**marker, "kind": best} if mean[best] >= ACT_INFO[best].get("bar", SUBACT_BAR) else marker
 
 
 def start_strength(rows: list, act: str, start: float) -> float:
@@ -2304,7 +2360,7 @@ def scene_proposal(scene_id: str, server: dict, settings: dict, narrow: bool = T
             "scene_tags": [t["name"] for t in scene["tags"]], "run": marker_run(scene_id)}  # fmt: skip
 
 
-MARK_RULES = "m8"  # m8: reverse cowgirl, standing doggy and face sitting markers (the subact a second tag on its parent's marker); m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
+MARK_RULES = "m9"  # m9: reverse cowgirl and face sitting are markers of their own over their stretch (standing doggy stays a second tag), their parent's marker split around it; m8: reverse cowgirl, standing doggy and face sitting markers (the subact a second tag on its parent's marker); m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
 
 
 def made_by(settings: dict) -> str:
@@ -3457,6 +3513,7 @@ def timeline_view(args: dict, server: dict) -> dict:
         "spacing": timeline_spacing(settings),
         "threshold": TIMELINE["threshold"],
         "acts": list(SHOWN_ACTS),  # the four finishes as one cum shot
+        "grid_only": list(EXTRA_ACTS),  # only the timeline head scores these: frames between grid points don't have them
         "frames": frames,
         "firsts": firsts,
         "extra": extra,  # [act, from, to]: blocks the fallback found
