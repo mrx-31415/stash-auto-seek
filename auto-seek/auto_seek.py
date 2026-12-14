@@ -2602,22 +2602,49 @@ def not_rejected(markers: list, rejected: list) -> list:
     return [m for m in markers if not any(act == m["act"] and abs(at - m["from"]) <= NEAR_S for act, at in rejected)]
 
 
-def clear_for_refresh(scene_id: str, server: dict, markers: bool, tags: bool) -> dict:
+def clear_for_refresh(scene_id: str, server: dict, markers: bool, tags: bool, plan: list | None = None) -> dict:
     """Before re-marking a scene: delete Auto Seek's untouched markers (if
     `markers`) and scene tags (if `tags`); edited markers become the
-    viewer's own, deleted ones count as taken back."""
+    viewer's own, deleted ones count as taken back. Markers the new `plan`
+    has unchanged (act, start, end and kind) stay as they are, so Stash
+    keeps their previews; the re-marking sees them as there already."""
     run = marker_run(scene_id) or empty_run()
     if markers:
         untouched, edited, missing, auto = check_marks(scene_id, server, run)
-        drop_markers(server, untouched)
+        kept = unchanged_marks(scene_id, server, untouched, plan or [])
+        drop_markers(server, [m for m in untouched if m[0] not in kept])
         release_edited(server, edited, auto)
         run["rejected"] += [[m[1], m[2]] for m in missing]
-        run["markers"], run["markers_at"] = [], None
+        run["markers"] = [m for m in untouched if m[0] in kept]
+        run["markers_at"] = None
     if tags:
         drop_tags(scene_id, server, run["tags"])
         run["tags"], run["tags_at"] = [], None
     save_run(scene_id, run)
     return run
+
+
+KEEP_S = 0.5  # a refreshed marker this close in start and end to the old one is the same marker
+
+
+def unchanged_marks(scene_id: str, server: dict, recs: list, plan: list) -> set:
+    """Of Auto Seek's untouched marker records, the ids of those the new plan
+    has again: same act, start and end within KEEP_S, and the same kind tag."""
+    if not recs or not plan:
+        return set()
+    tags = mark_context(scene_id, server)["findTags"]["tags"]
+    auto = match_tag(tags, [AUTO_TAG])
+    kept: set = set()
+    for rec in recs:
+        extra = sorted(t for t in (rec[5] if len(rec) > 5 else []) if not auto or t != auto["id"])
+        for m in plan:
+            kind = match_tag(tags, tag_names(m["kind"])) if m.get("kind") else None
+            if (m["act"] == rec[1] and abs(float(m["from"]) - rec[2]) <= KEEP_S
+                    and (len(rec) < 4 or rec[3] is None or abs(float(m["to"]) - rec[3]) <= KEEP_S)
+                    and extra == ([kind["id"]] if kind else [])):  # fmt: skip
+                kept.add(rec[0])
+                break
+    return kept
 
 
 def only_tag_ok(settings: dict, scene_tags: list[str]) -> bool:
@@ -2666,8 +2693,8 @@ def auto_marks(scene_id: str, server: dict, settings: dict, markers: bool = Fals
     result = {"markers": 0, "tags": 0}
     try:
         # A refresh clears the older markers only once the new scan is there.
-        if refresh and (want_m or want_t) and marker_plan(scene_id, server, settings, narrow=want_m) is not None:
-            run = clear_for_refresh(scene_id, server, want_m, want_t)
+        if refresh and (want_m or want_t) and (plan := marker_plan(scene_id, server, settings, narrow=want_m)) is not None:
+            run = clear_for_refresh(scene_id, server, want_m, want_t, [m for m in plan["markers"] if not m["doubt"]])
         if want_m or want_t:
             proposal = scene_proposal(scene_id, server, settings, narrow=want_m)
             if proposal is None:

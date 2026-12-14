@@ -1644,10 +1644,11 @@ def test_refresh_replaces_untouched_markers_and_keeps_the_viewers(backend, monke
     backend.work_on("1", {}, settings)
     # The moved marker is the viewer's now: kept, without the Auto Seek tag.
     assert cow in stash.markers and cow["tags"] == []
-    # The untouched missionary marker was replaced; doggy (deleted) wasn't added back.
-    assert miss not in stash.markers and len(stash.markers) == 2
-    new = [m for m in stash.markers if m is not cow][0]
-    assert new["tags"] == [{"id": auto}] and 1520 <= new["seconds"] < 1521
+    # The untouched missionary marker, the same in the new plan, was kept as it
+    # is (Stash keeps its preview); doggy (deleted) wasn't added back.
+    assert miss in stash.markers and len(stash.markers) == 2
+    assert miss["tags"] == [{"id": auto}] and 1520 <= miss["seconds"] < 1521
+    assert "AutoSeekUnmark" not in stash.calls[-12:]
     run = backend.marker_run("1")
     assert run["made_by"] == backend.made_by(settings) and [m[1] for m in run["markers"]] == ["missionary"]
     assert [act for act, _ in run["rejected"]] == ["doggy style"]
@@ -1657,6 +1658,37 @@ def test_refresh_replaces_untouched_markers_and_keeps_the_viewers(backend, monke
     assert stash.markers == [cow]
     monkeypatch.setattr(backend, "MARK_RULES", "m-later")
     assert backend.refresh_task({}, {}) == {"queued": 0}
+
+
+def test_refresh_replaces_a_marker_whose_plan_changed(backend, monkeypatch):
+    # The missionary block moves 60 s later under the new rules: that marker is
+    # replaced, the unchanged cowgirl one stays (same Stash id).
+    late = {"on": False}
+
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        miss_from = 1580 if late["on"] else 1520
+        for act, a, b in (("cowgirl", 905, 1200), ("missionary", miss_from, 1700)):
+            if a <= t < b:
+                acts[backend.ACTS.index(act)] = 0.95
+        return acts
+
+    settings = {"autoMarkers": True}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    backend.work_on("1", {}, settings)
+    cow, miss = sorted(stash.markers, key=lambda m: m["seconds"])
+    late["on"] = True
+    with backend.cache() as c:
+        c.execute("DELETE FROM timeline")  # the new scan sees the later missionary
+    monkeypatch.setattr(backend, "MARK_RULES", "m-next")
+    assert backend.refresh_task({}, {}) == {"queued": 1}
+    backend.work_on("1", {}, settings)
+    # (the fake numbers markers by count, so compare the records themselves)
+    assert any(m is cow for m in stash.markers) and all(m is not miss for m in stash.markers) and len(stash.markers) == 2
+    assert [m["seconds"] for m in sorted(stash.markers, key=lambda m: m["seconds"])][1] >= 1570
 
 
 def test_refresh_keeps_old_markers_until_the_new_scan_is_there(backend, monkeypatch):
