@@ -375,7 +375,14 @@ def test_raw_interface_replies_with_output_or_error(backend, monkeypatch, capsys
     ):
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
         backend.main()
-        assert key in json.loads(capsys.readouterr().out)
+        reply = json.loads(capsys.readouterr().out)
+        assert key in reply
+    # Every reply carries the act table: the page's labels and colours come from it.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"args": {"op": "status"}})))
+    backend.main()
+    info = json.loads(capsys.readouterr().out)["output"]["act_info"]
+    assert info["fingers during sex"] == {"label": "Fingers during sex", "colour": "#0e9aa7"}
+    assert set(info) == {*backend.ACTS, backend.CUMSHOT}
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
@@ -983,11 +990,14 @@ def test_timeline_grid_runs_left_to_right(backend):
 def fake_scene(backend, monkeypatch, acts_at, duration=1800, settings=None, head=False):
     """A scene the backend cuts and scores without ffmpeg or a model: the
     model's act scores come from acts_at(time). Without `head`, no model has a
-    timeline head: the timeline reads the model's own scores."""
+    timeline head: the timeline reads the model's own scores. A faked head has
+    no classes file of its own (a test adds one): its outputs are the model's acts."""
     cut: list[float] = []
-    if not head:
-        for size in backend.MODELS:
+    for size in backend.MODELS:
+        if not head:
             monkeypatch.delitem(backend.MODELS[size], "head", raising=False)
+        elif "head" in backend.MODELS[size]:
+            monkeypatch.setitem(backend.MODELS[size], "head", {k: v for k, v in backend.MODELS[size]["head"].items() if k != "classes"})
 
     class Session:
         def score(self, pixels, features):
@@ -1053,6 +1063,79 @@ def test_timeline_finds_where_each_act_first_shows(backend, monkeypatch):
     settings["timelineSpacing"] = 5
     assert backend.scan_timeline("1", {})["model"].endswith("/x5+t80p10")
     assert 1800 / 10 - 20 < len(cut) < 1800 / 10 + 20  # only the new half of the grid
+
+
+@pytest.mark.parametrize("extra", [None, (), ("fingers during sex",), ("fingers during sex", "an act from a newer head")])
+def test_a_head_names_its_outputs_in_its_classes_file(backend, monkeypatch, extra):
+    # A head's outputs are the acts its classes file names, in order (no file:
+    # the model's own acts). An act it names lands at its place in ACTS; one
+    # it doesn't reads 0; a name this plugin doesn't know is skipped.
+    fds = backend.ACTS.index("fingers during sex")
+    n = len(backend.MODEL_ACTS)
+    assert backend.ACTS[:n] == backend.MODEL_ACTS and fds >= n
+    names = list(backend.MODEL_ACTS) + list(extra or ())
+
+    def acts_at(t):
+        return [0.01] * n
+
+    class Head:
+        def scores(self, rows):
+            return [[0.01] * n + [0.9] * len(extra or ()) for _ in rows]
+
+    cut, settings = fake_scene(
+        backend, monkeypatch, acts_at, settings={"accurateModel": True}, head=True
+    )
+    if extra is not None:
+        entry = {"path": "models/test-head.json", "url": "u", "sha256": "x", "size": 1}
+        backend.write_json(backend.target_of(entry), {"classes": names})
+        monkeypatch.setitem(backend.MODELS["accurate"]["head"], "classes", entry)
+    monkeypatch.setattr(backend, "_scorer", {})
+    monkeypatch.setattr(backend, "head_scorer", lambda: Head())
+    row = backend.scan_timeline("1", {})
+    scores = [a for t, a in row["frames"] if a is not None and t % 10 == 0]
+    assert scores and all(len(a) == len(backend.ACTS) for a in scores)
+    assert {a[fds] for a in scores} == ({90} if extra else {0})
+    assert "fingers during sex" in backend.SHOWN_ACTS
+
+
+def test_a_classes_file_must_start_with_the_models_acts(backend, monkeypatch):
+    entry = {"path": "models/bad-head.json", "url": "u", "sha256": "x", "size": 1}
+    backend.write_json(backend.target_of(entry), {"classes": ["kissing", "nothing yet"]})
+    monkeypatch.setitem(backend.MODEL.setdefault("head", {}), "classes", entry)
+    monkeypatch.setattr(backend, "_scorer", {})
+    with pytest.raises(ValueError, match="model's own acts"):
+        backend.head_classes()
+
+
+def test_every_act_has_a_label_colour_and_use(backend):
+    assert len(set(backend.ACTS)) == len(backend.ACTS)
+    for act in (*backend.ACTS, backend.CUMSHOT):
+        info = backend.ACT_INFO[act]
+        assert info["label"] and info["colour"].startswith("#") and info["use"] in ("marker", "timeline", "dropped", "internal")
+    shown = [backend.ACT_INFO[a]["colour"] for a in backend.SHOWN_ACTS if a != backend.CUMSHOT and a not in backend.DROPPED]
+    assert len(set(shown)) == len(shown)  # a shade of its own for every lane
+    assert backend.DROPPED == ("rimming",)
+    assert {"handjob", "fingering", "fingers during sex"} <= set(backend.UNMARKED)
+    for act in backend.ACTS:   # a subact's parent is an act of its own, never itself a subact
+        parent = backend.ACT_INFO[act].get("parent")
+        assert parent is None or (parent in backend.MODEL_ACTS and not backend.ACT_INFO[parent].get("parent"))
+    assert backend.SUBACTS["cowgirl"] == ("reverse cowgirl",) and backend.tag_names("reverse cowgirl") == ["Reverse Cowgirl"]
+    assert backend.tag_names("oral on her")[0] == "Pussy Licking" and backend.tag_names("kissing") == ["Kissing"]
+
+
+def test_a_timeline_saved_before_new_acts_still_makes_markers(backend):
+    # Frames saved with the model's acts only (before EXTRA_ACTS grew) are
+    # padded when read: markers, the timeline view and stored scores work.
+    n = len(backend.MODEL_ACTS)
+    assert len(backend.ACTS) > n
+    oral = backend.MODEL_ACTS.index("oral on him")
+    frames = [[t, [0.95 if (j == oral and 300 <= t < 700) else 0.01 for j in range(n)]] for t in range(0, 1800, 10)]
+    model = backend.timeline_id(backend.size_of({}), 10)
+    backend.save_timeline("5", model, 1800, dict(frames), {}, 1)
+    row = backend.load_timeline("5")
+    assert all(len(a) == len(backend.ACTS) for t, a in row["frames"] if a is not None)
+    plan = backend.propose_markers(row["frames"], 1800, 10, {}, 0.8)
+    assert [(m["act"], m["from"]) for m in plan] == [("oral on him", 300)]
 
 
 def test_timeline_head_scores_the_grid(backend, monkeypatch):
@@ -1528,6 +1611,33 @@ def test_breast_worship_is_a_marker_only_when_it_starts_strongly(backend, start,
         frames.append([t, a])
     markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
     assert [(m["act"], m["from"]) for m in markers] == [("breast worship", 300)] * act_marked + [("oral on him", 600)]
+
+
+def test_a_subact_with_its_own_bar_needs_that_score(backend, monkeypatch):
+    # Standing doggy is tagged only from .7 (a fresh check: 87% right there, 56% between .5 and .7).
+    monkeypatch.setitem(backend.ACT_INFO, "standing doggy", {**backend.ACT_INFO["standing doggy"], "use": "marker"})
+    assert backend.ACT_INFO["standing doggy"]["bar"] == 0.7
+    dg, sd = backend.ACTS.index("doggy style"), backend.ACTS.index("standing doggy")
+    def kind(score):
+        rows = [(float(t), [95 if j == dg else score if j == sd else 1 for j in range(len(backend.ACTS))]) for t in range(600, 900, 10)]
+        return backend.subact_kind(rows, "doggy style", 600, 900)
+    assert kind(65) is None and kind(75) == "standing doggy"
+
+
+@pytest.mark.parametrize(("use", "rc", "kind"), [("marker", 80, "reverse cowgirl"), ("marker", 20, None), ("timeline", 80, None)])
+def test_a_subact_is_a_second_tag_on_its_parents_marker(backend, monkeypatch, use, rc, kind):
+    # Reverse cowgirl is never a marker of its own; as a marked subact, a
+    # cowgirl block where it scores high enough gets it as the marker's kind.
+    monkeypatch.setitem(backend.ACT_INFO, "reverse cowgirl", {**backend.ACT_INFO["reverse cowgirl"], "use": use})
+    cg, r = backend.ACTS.index("cowgirl"), backend.ACTS.index("reverse cowgirl")
+    frames = []
+    for t in range(0, 1800, 10):
+        a = [1] * len(backend.ACTS)
+        a[cg] = 95 if 600 <= t < 900 else 1
+        a[r] = rc if 600 <= t < 900 else 1
+        frames.append([t, a])
+    markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
+    assert [(m["act"], m["from"], m.get("kind")) for m in markers] == [("cowgirl", 600, kind)]
 
 
 def test_worker_hands_over_after_an_update(backend, monkeypatch):

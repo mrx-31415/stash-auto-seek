@@ -153,7 +153,7 @@
 
   // The timeline shows the four finishes as one act (auto_seek.py CUMSHOT).
   const ACT_LABELS = new Map([...ACT_GROUPS.flatMap((group) => group.acts.map(([name, label]) => [name, label])), ["cumshot", "Cumshot"]]);
-  const actLabel = (name) => ACT_LABELS.get(name) || name;
+  const actLabel = (name) => ACT_INFO.get(name)?.label || ACT_LABELS.get(name) || name;
 
   // The timeline's rows from the backend's answer (op "timeline"): every act
   // that first shows somewhere, in the order it does, then acts the model
@@ -344,29 +344,13 @@
     return out;
   }
 
-  // A shade per act within its group's colour, so the lanes and the top-act
-  // strip read by group at a glance and neighbouring acts still part. The
-  // first act listed in each group has the group's own colour; the others
-  // step darker first (OKLCH lightness, hue within 12 degrees), and the acts
-  // most often side by side on real timelines got the steps furthest apart.
-  const ACT_COLOURS = {
-    // Tease
-    "striptease / tease": "#ff7a59",
-    // Foreplay
-    "kissing": "#ff5fa2", "breast worship": "#cb348c", "massage / oil": "#fc8ea5", "ass worship": "#a50e54", "foot play": "#e04faa",
-    // Masturbation
-    "masturbation / toys": "#a3e635",
-    // Oral
-    "oral on him": "#ffb81f", "oral on her": "#d68b01", "69": "#d9ae21",
-    // Hands
-    "handjob": "#2dd4bf", "titjob": "#1ba88b", "fingering": "#3ee7e2",
-    // Sex
-    "missionary": "#5b9dff", "cowgirl": "#0579d0", "doggy style": "#90adfb", "prone bone": "#2150ae", "side/spoon": "#1291e5", "ballerina": "#90c0fd", "stand & carry": "#465ec3", "pile driving": "#54adfc", "scissoring": "#4e7ade",
-    // Finish
-    "facial": "#b98cff", "in mouth": "#8568d9", "on body": "#d79ffe", "creampie": "#7640ab", "cumshot": "#b98cff",
-  };
+  // Each act's label and colour, from the act table the backend sends with
+  // every reply (auto_seek.py MODEL_ACT_TABLE / EXTRA_ACT_TABLE): a new act
+  // needs no change here. Before the first reply, labels fall back to the
+  // settings page's and colours to amber.
+  const ACT_INFO = new Map();
   function actColour(name) {
-    return ACT_COLOURS[name] || "#f5b400";
+    return ACT_INFO.get(name)?.colour || "#f5b400";
   }
 
   // A running total in words: "2 h 14 m", "14 m", "40 s".
@@ -432,7 +416,11 @@
     return graphql(
       `mutation AutoSeekOperation($args: Map!) { runPluginOperation(plugin_id: "${PLUGIN_ID}", args: $args) }`,
       { args },
-    ).then((data) => data.runPluginOperation);
+    ).then((data) => {
+      const answer = data.runPluginOperation;
+      if (answer && answer.act_info) for (const [name, info] of Object.entries(answer.act_info)) ACT_INFO.set(name, info);
+      return answer;
+    });
   }
 
   let settingsPromise = null;

@@ -103,15 +103,22 @@ MODELS = {
         "url": HF + "auto-seek-acts-pecb16-v2.onnx",
         "sha256": "e44f5f258275de072ecce09d0d2b59569bbe6fa173b9c1f107c5d4505e706cb7",
         "size": 147503082,
-        "id": "acts-pecb16-v3d",
+        "id": "acts-pecb16-v3f",
         "embedding": 1024,
-        # v3d: the same model with a timeline head retrained so fingering isn't
-        # called during sex or oral on her, nor breast worship while kissing.
+        # v3f: the same model with a timeline head that also tells the subacts
+        # apart (reverse cowgirl, standing doggy, face sitting, ...); its class
+        # names come with it, so the outputs are read by name.
         "head": {
-            "path": "models/auto-seek-acts-pecb16-v3d-head.onnx",
-            "url": HF + "auto-seek-acts-pecb16-v3d-head.onnx",
-            "sha256": "26efe3b8e88ee1d096d85139dde61742c0f68220c9d59671e1f4f390a659c260",
-            "size": 4254948,
+            "path": "models/auto-seek-acts-pecb16-v3f-head.onnx",
+            "url": HF + "auto-seek-acts-pecb16-v3f-head.onnx",
+            "sha256": "265133c9b9d57b463b18a8a2e9cf57539a46a423aa420a2b5097d146ca76c06c",
+            "size": 4263157,
+            "classes": {
+                "path": "models/auto-seek-acts-pecb16-v3f-head.json",
+                "url": HF + "auto-seek-acts-pecb16-v3f-head.json",
+                "sha256": "f606451c09539d5b0e68783cfd0cf439097dbce523101a11ba35d566fd2cbb42",
+                "size": 476,
+            },
         },
     },
     # Experimental: Meta's Perception Encoder PE-Core-L/14 (at 224 px) with its
@@ -138,16 +145,73 @@ MODELS = {
 # The timeline head's neighbours: the frames this far either side (a neighbour
 # outside the scene or blank counts as the frame itself, as in training).
 HEAD_S = 10
-ACTS = (
-    "nothing yet", "kissing", "striptease / tease", "massage / oil", "breast worship",
-    "ass worship", "masturbation / toys", "oral on him", "oral on her", "69", "rimming",
-    "handjob", "fingering", "titjob", "cowgirl", "missionary", "doggy style", "prone bone",
-    "side/spoon", "ballerina", "stand & carry", "pile driving", "scissoring", "facial",
-    "in mouth", "on body", "creampie", "foot play",
+# Every act the plugin knows: (name, label, colour, use). The models' own acts
+# come first, in the order of their outputs; acts only a timeline head scores
+# follow, appended so that a new one never moves the others. A head says which
+# acts its outputs are (its "classes" file); acts it doesn't score read 0, and
+# a lane that never scores isn't shown. Adding an act = one row here (and its
+# class in the head's training); a row may end with {"tags": the Stash tag
+# names its markers use, first found wins, "parent": the act it is a subact
+# of, "bar": a subact's own tag bar instead of SUBACT_BAR}. use:
+#   "marker"    a timeline lane and markers
+#   "timeline"  a lane, no markers (a seed check found most of them wrong;
+#               see the notes at UNMARKED)
+#   "dropped"   scored, but too unreliable to count toward a start or show
+#   "internal"  not something a viewer sees ("nothing yet")
+# The colours: a shade per act within its group's colour, so the lanes and the
+# top-act strip read by group at a glance and neighbouring acts still part.
+MODEL_ACT_TABLE = (
+    ("nothing yet", "Nothing yet", "#8b949e", "internal"),
+    ("kissing", "Kissing", "#ff5fa2", "marker"),
+    ("striptease / tease", "Striptease / tease", "#ff7a59", "marker", {"tags": ["Striptease"]}),
+    ("massage / oil", "Massage / oil", "#fc8ea5", "marker", {"tags": ["Massage", "Oil"]}),
+    ("breast worship", "Breast worship", "#cb348c", "marker", {"tags": ["Tit Worship", "Breast Worship"]}),
+    ("ass worship", "Ass worship", "#a50e54", "marker"),
+    ("masturbation / toys", "Masturbation / toys", "#a3e635", "marker", {"tags": ["Masturbation"]}),
+    ("oral on him", "Blowjob", "#ffb81f", "marker"),
+    ("oral on her", "Eating pussy", "#d68b01", "marker", {"tags": ["Pussy Licking", "Cunnilingus"]}),
+    ("69", "69", "#d9ae21", "marker"),
+    ("rimming", "Rimming", "#8b949e", "dropped"),
+    ("handjob", "Handjob", "#2dd4bf", "timeline"),
+    ("fingering", "Fingering", "#3ee7e2", "timeline", {"tags": ["Pussy Fingering", "Fingering"]}),
+    ("titjob", "Titjob", "#1ba88b", "marker"),
+    ("cowgirl", "Cowgirl", "#0579d0", "marker"),
+    ("missionary", "Missionary", "#5b9dff", "marker"),
+    ("doggy style", "Doggy style", "#90adfb", "marker"),
+    ("prone bone", "Prone bone", "#2150ae", "marker"),
+    ("side/spoon", "Spooning", "#1291e5", "marker", {"tags": ["Side Fuck", "Spooning"]}),
+    ("ballerina", "Ballerina", "#90c0fd", "marker", {"tags": ["Ballerina Position", "Ballerina"]}),
+    ("stand & carry", "Stand & carry", "#465ec3", "marker", {"tags": ["Stand and Carry"]}),
+    ("pile driving", "Pile driver", "#54adfc", "marker", {"tags": ["Pile Driving", "Piledriver"]}),
+    ("scissoring", "Scissoring", "#4e7ade", "marker"),
+    ("facial", "Facial", "#b98cff", "marker"),
+    ("in mouth", "Cum in mouth", "#8568d9", "marker"),
+    ("on body", "Cum on body", "#d79ffe", "marker", {"tags": ["Cum on Body", "Cumshot"]}),
+    ("creampie", "Creampie", "#7640ab", "marker"),
+    ("foot play", "Foot play", "#e04faa", "marker", {"tags": ["Foot Fetish", "Foot Play"]}),
 )  # fmt: skip
-# Acts the model still scores (ACTS follows its outputs) but the plugin leaves
-# out: too unreliable to count toward a start or show on the timeline.
-DROPPED = ("rimming",)
+EXTRA_ACT_TABLE = (
+    ("fingers during sex", "Fingers during sex", "#0e9aa7", "timeline"),
+    ("reverse cowgirl", "Reverse cowgirl", "#2b6cc4", "marker", {"parent": "cowgirl", "tags": ["Reverse Cowgirl"]}),
+    ("standing doggy", "Standing doggy", "#7d98e6", "marker", {"parent": "doggy style", "tags": ["Standing Doggy Style", "Standing Doggy"], "bar": 0.7}),
+    ("deepthroat", "Deepthroat", "#e89a10", "timeline", {"parent": "oral on him", "tags": ["Deepthroat"]}),
+    ("face fuck", "Face fuck", "#c98a1a", "timeline", {"parent": "oral on him", "tags": ["Face Fuck"]}),
+    ("blowjob with hand", "Blowjob with hand", "#f2c94c", "timeline", {"parent": "oral on him", "tags": ["Blowjob with Hand"]}),
+    ("face sitting", "Face sitting", "#b87503", "marker", {"parent": "oral on her", "tags": ["Face Sitting"]}),
+    ("self-touch", "Self-touch", "#7cc423", "timeline", {"tags": ["Self-touch"]}),
+)  # fmt: skip
+MODEL_ACTS = tuple(row[0] for row in MODEL_ACT_TABLE)
+EXTRA_ACTS = tuple(row[0] for row in EXTRA_ACT_TABLE)
+ACTS = MODEL_ACTS + EXTRA_ACTS
+ACT_INFO = {row[0]: {"label": row[1], "colour": row[2], "use": row[3], **(row[4] if len(row) > 4 else {})} for row in MODEL_ACT_TABLE + EXTRA_ACT_TABLE}
+# A subact ("parent" in its row) is never a marker of its own: with "marker" as
+# its use, its parent's markers get it as a second tag where it is the likeliest
+# of the parent's subacts and scores at least SUBACT_BAR (as a cum shot gets its
+# kind); with "timeline", it is a lane only.
+SUBACTS = {act: tuple(a for a in ACTS if ACT_INFO[a].get("parent") == act) for act in ACTS}
+SUBACT_BAR = 0.5
+ACT_INDEX = {name: j for j, name in enumerate(ACTS)}
+DROPPED = tuple(act for act in ACTS if ACT_INFO[act]["use"] == "dropped")
 FOREPLAY = ("kissing", "striptease / tease", "massage / oil", "breast worship", "ass worship",
             "masturbation / toys")  # fmt: skip
 POSITIONS = ("cowgirl", "missionary", "doggy style", "prone bone", "side/spoon", "ballerina",
@@ -176,7 +240,7 @@ def stage_of(settings: dict) -> str:
     text = str(settings.get("startStage") or "").strip().lower()
     if text.startswith("acts:"):
         names = {name.strip() for name in text[5:].split(",")}
-        picked = tuple(act for act in ACTS[1:] if act in names and act not in DROPPED)
+        picked = tuple(act for act in MODEL_ACTS[1:] if act in names and act not in DROPPED)  # the start search has no head
         if not picked:
             return DEFAULT_STAGE
         same = next((key for key, acts in STAGES.items() if set(acts) == set(picked)), None)
@@ -354,8 +418,14 @@ def platform_key() -> str | None:
 
 def files_needed() -> tuple[dict, ...]:
     key = platform_key()
-    model = (MODEL, MODEL["head"]) if "head" in MODEL else (MODEL,)
+    model = (MODEL, *head_files(MODEL))
     return (*model, RUNTIMES[key]) if key in RUNTIMES else model
+
+
+def head_files(model: dict) -> tuple[dict, ...]:
+    """A model's timeline head and the file naming its outputs, if it has them."""
+    head = model.get("head")
+    return () if head is None else (head, head["classes"]) if "classes" in head else (head,)
 
 
 LOCK_STALE_SECONDS = 120
@@ -1411,7 +1481,7 @@ def scorer(threads: int, download: bool = True) -> ort_api.Session:
             raise ValueError(
                 f"Auto Seek can't run on this server ({sys.platform}, {platform.machine()})"
             )
-        needed = (MODEL, runtime, *((MODEL["head"],) if "head" in MODEL else ()))
+        needed = (MODEL, runtime, *head_files(MODEL))
         if not all(file_ready(entry, verified) for entry in needed):
             if not download:
                 raise FilesMissing(
@@ -1426,7 +1496,7 @@ def scorer(threads: int, download: bool = True) -> ort_api.Session:
         read = time.monotonic()
         _scorer.clear()
         _scorer[key] = ort_api.Session(
-            target_of(runtime), model, threads, len(ACTS), MODEL.get("embedding", 0)
+            target_of(runtime), model, threads, len(MODEL_ACTS), MODEL.get("embedding", 0)
         )
         LOAD_TIMES.update(read=read - started, session=time.monotonic() - read)
     return _scorer[key]
@@ -1438,8 +1508,35 @@ def head_scorer() -> ort_api.Head:
     if key not in _scorer:
         runtime = RUNTIMES[platform_key() or ""]
         with open(target_of(MODEL["head"]), "rb") as source:
-            _scorer[key] = ort_api.Head(target_of(runtime), source.read(), 1, len(ACTS))
+            _scorer[key] = ort_api.Head(target_of(runtime), source.read(), 1, len(head_classes()))
     return _scorer[key]
+
+
+def head_classes() -> tuple[str, ...]:
+    """The acts the chosen model's head outputs, in order: its classes file
+    (written when the head is exported), else the model's own acts."""
+    entry = MODEL.get("head", {}).get("classes")
+    if entry is None:
+        return MODEL_ACTS
+    key = ("classes", entry["path"])
+    if key not in _scorer:
+        classes = tuple(read_json(target_of(entry), {}).get("classes") or ())
+        if classes[: len(MODEL_ACTS)] != MODEL_ACTS:
+            raise ValueError(f"{os.path.basename(entry['path'])} doesn't start with the model's own acts")
+        _scorer[key] = classes
+    return _scorer[key]
+
+
+def all_acts(scores: list[float] | None, names: tuple[str, ...] = MODEL_ACTS) -> list[float] | None:
+    """Scores per ACTS from outputs named `names` (a model's or a head's): an
+    act they don't name reads 0; a name the plugin doesn't know is skipped."""
+    if scores is None:
+        return None
+    out = [0.0] * len(ACTS)
+    for name, value in zip(names, scores, strict=False):
+        if name in ACT_INDEX:
+            out[ACT_INDEX[name]] = value
+    return out
 
 
 def stage_acts(stage: str) -> tuple[str, ...]:
@@ -1513,8 +1610,9 @@ class Frames:
                 features = [t / d, t / 60, d / 3600]
                 if self.embed:
                     _, acts, emb = self.session.score_embedding(pixels, features)
+                    acts = all_acts(list(acts))
                 else:
-                    acts = list(self.session.score(pixels, features)[1])
+                    acts = all_acts(list(self.session.score(pixels, features)[1]))
             if self.embed:
                 self.emb[t] = emb
             if not (again and t in self.acts):
@@ -1624,7 +1722,8 @@ def load_timeline(scene_id: str) -> dict | None:
     return {
         "model": model,
         "duration": duration,
-        "frames": json.loads(frames),
+        # Saved before an act was added: its frames have fewer values; the new acts read 0.
+        "frames": [[t, all_acts(a, ACTS)] for t, a in json.loads(frames)],
         "firsts": json.loads(firsts),
         "state": state,
         "error": error,
@@ -1713,8 +1812,9 @@ def scan_timeline(scene_id: str, server: dict, yields: bool = False) -> dict:
             sides = [centre if side is None else side for side in sides]
             mean = [(a + b + c) / 3 for a, b, c in zip(sides[0], centre, sides[1], strict=True)]
             rows.append((t, centre + mean))
+        names = head_classes()
         for (t, _), acts in zip(rows, head_scorer().scores([x for _, x in rows]), strict=True):
-            headed[t] = acts
+            headed[t] = all_acts(list(acts), names)
 
     try:
         for i in range(0, len(grid), TIMELINE_BATCH):
@@ -1844,11 +1944,13 @@ AUTO_FIELD = "auto_seek_tags"  # the scene custom field naming the scene tags it
 MARK_POSITIONS = ("cowgirl", "missionary", "doggy style", "prone bone", "side/spoon", "ballerina",
                   "stand & carry", "pile driving")  # fmt: skip
 FINISH = ("facial", "in mouth", "on body", "creampie")
-# Acts shown on the timeline but not written as markers, because a seed check
-# found most of their markers wrong: handjob (12 of 16; the model still calls
-# blowjob with her hand on him "handjob") and fingering (23 of 37 even with the
-# acts-pecb16-v3d head: mostly fingers during sex or oral on her).
-UNMARKED = ("handjob", "fingering")
+# Acts shown on the timeline but not written as markers ("timeline" in the act
+# table), because a seed check found most of their markers wrong: handjob (12
+# of 16; the model still calls blowjob with her hand on him "handjob") and
+# fingering (23 of 37 even with the acts-pecb16-v3d head: mostly fingers
+# during sex or oral on her). Fingers during sex is new and not checked as a
+# marker yet.
+UNMARKED = tuple(act for act in ACTS if ACT_INFO[act]["use"] == "timeline")
 # Acts written as markers only when they start strongly: the mean score on the
 # grid frames at the marker's start and 10 and 20 s on. Breast worship: weak
 # starts were mostly her own hands or kissing; with this, 28 of 33 markers on
@@ -1859,6 +1961,7 @@ START_FLOOR = {"breast worship": 0.80}
 # them, scored as the most likely finish; the likeliest kind goes on its
 # markers as a second tag.
 CUMSHOT = "cumshot"
+ACT_INFO[CUMSHOT] = {"label": "Cumshot", "colour": "#b98cff", "use": "marker", "tags": ["Cumshot", "Cum Shot", "Cum"]}  # the four finishes as one
 FINISH_COLS = tuple(ACTS.index(a) for a in FINISH)
 SHOWN_ACTS = tuple(a for a in ACTS if a not in FINISH) + (CUMSHOT,)
 
@@ -1886,6 +1989,18 @@ def shown_firsts(firsts: dict) -> dict:
     return out
 
 
+def subact_kind(rows: list, act: str, a: float, b: float) -> str | None:
+    """The subact a block of `act` from `a` to `b` most likely is (its mean
+    score over the block), if one of its marked subacts reaches SUBACT_BAR."""
+    kids = [k for k in SUBACTS.get(act, ()) if ACT_INFO[k]["use"] == "marker"]
+    inside = [s for t, s in rows if a <= t < b]
+    if not kids or not inside:
+        return None
+    mean = {k: sum(s[ACT_INDEX[k]] for s in inside) / len(inside) / 100 for k in kids}
+    best = max(kids, key=mean.get)
+    return best if mean[best] >= ACT_INFO[best].get("bar", SUBACT_BAR) else None
+
+
 def finish_kind(rows: list, a: float, b: float) -> str:
     """The finish a cum shot block from `a` to `b` most likely is."""
     inside = [s for t, s in rows if a <= t < b] or [s for _, s in rows]
@@ -1901,34 +2016,15 @@ FINISH_LEAD_S = 10  # the model calls a finish once cum shows; its marker starts
 SWITCH_COST = 12  # changing position costs as much as a few weak frames
 DENSE = 0.6  # share of a block's grid frames that must show the act (acts other than positions)
 NEAR_S = 30  # a marker of the same tag this close already marks the act
-LABELS = {"oral on him": "Blowjob", "oral on her": "Eating pussy", "side/spoon": "Spooning",
-          "pile driving": "Pile driver", "in mouth": "Cum in mouth", "on body": "Cum on body", CUMSHOT: "Cumshot"}  # fmt: skip
-# The Stash tag an act's markers and scene tag use: the first of these names
-# that a tag has as its name or an alias (any case), else the first, made as
-# a new tag. StashDB's names where the label isn't one.
-STASH_TAGS = {
-    "striptease / tease": ["Striptease"],
-    "massage / oil": ["Massage", "Oil"],
-    "breast worship": ["Tit Worship", "Breast Worship"],
-    "foot play": ["Foot Fetish", "Foot Play"],
-    "masturbation / toys": ["Masturbation"],
-    "oral on her": ["Pussy Licking", "Cunnilingus"],
-    "fingering": ["Pussy Fingering", "Fingering"],
-    "side/spoon": ["Side Fuck", "Spooning"],
-    "ballerina": ["Ballerina Position", "Ballerina"],
-    "stand & carry": ["Stand and Carry"],
-    "pile driving": ["Pile Driving", "Piledriver"],
-    "on body": ["Cum on Body", "Cumshot"],
-    CUMSHOT: ["Cumshot", "Cum Shot", "Cum"],
-}
-
-
 def act_label(act: str) -> str:
-    return LABELS.get(act) or act[:1].upper() + act[1:]
+    return ACT_INFO.get(act, {}).get("label") or act[:1].upper() + act[1:]
 
 
+# The Stash tag an act's markers and scene tag use: the first of its "tags" (or
+# its label) that a tag has as its name or an alias (any case), else the first,
+# made as a new tag. StashDB's names where the label isn't one.
 def tag_names(act: str) -> list[str]:
-    return STASH_TAGS.get(act) or [act_label(act)]
+    return list(ACT_INFO.get(act, {}).get("tags") or [act_label(act)])
 
 
 def match_tag(tags: list[dict], names: list[str]) -> dict | None:
@@ -2037,7 +2133,7 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
     found = act_blocks(rows, duration, spacing, threshold)
     markers = []
     for act, a, b, *fallback in found:
-        if act in UNMARKED:
+        if act in UNMARKED or ACT_INFO.get(act, {}).get("parent"):
             continue
         b = min(b, duration)
         sure = [t for t, s in rows if a <= t < b and act_score(act, s) / 100 >= threshold]
@@ -2050,6 +2146,8 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
         marker = {"act": act, "from": start, "to": b, "grid": grid, "lo": lo, "doubt": False}
         if act == CUMSHOT:
             marker.update({"from": max(0.0, start - FINISH_LEAD_S), "kind": finish_kind(rows, a, b)})
+        elif kind := subact_kind(rows, act, a, b):
+            marker["kind"] = kind
         markers.append(marker)
     # A finish mid-scene with another near the end: the late one is the likelier
     # (hold set: wrong finishes 10 -> 8, the user's scenes 6 -> 1), so the early
@@ -2185,7 +2283,7 @@ def scene_proposal(scene_id: str, server: dict, settings: dict, narrow: bool = T
             "scene_tags": [t["name"] for t in scene["tags"]], "run": marker_run(scene_id)}  # fmt: skip
 
 
-MARK_RULES = "m7"  # m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
+MARK_RULES = "m8"  # m8: reverse cowgirl, standing doggy and face sitting markers (the subact a second tag on its parent's marker); m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
 
 
 def made_by(settings: dict) -> str:
@@ -2347,7 +2445,7 @@ def add_marks(scene_id: str, server: dict, markers: list, acts: list, did_marker
         ends = True
         for m in markers:
             primary = tag_id(tag_for(tags, m["act"])["name"])
-            extra = [tag_id(tag_for(tags, m["kind"])["name"])] if m.get("kind") in FINISH else []
+            extra = [tag_id(tag_for(tags, m["kind"])["name"])] if m.get("kind") in (*FINISH, *SUBACTS.get(m["act"], ())) else []
             entry = {"scene_id": scene_id, "title": "", "seconds": float(m["from"]), "primary_tag_id": primary,
                      "tag_ids": [auto] + [t for t in extra if t != primary]}  # fmt: skip
             try:
@@ -2510,7 +2608,8 @@ def save_marks(args: dict, server: dict) -> dict:
     markers = []
     for m in args.get("markers") or []:
         if m.get("act") in SHOWN_ACTS and 0 <= float(m["from"]) < float(m["to"]):
-            kind = {"kind": m["kind"]} if m["act"] == CUMSHOT and m.get("kind") in FINISH else {}
+            kinds = FINISH if m["act"] == CUMSHOT else SUBACTS.get(m["act"], ())
+            kind = {"kind": m["kind"]} if m.get("kind") in kinds else {}
             markers.append({"act": m["act"], "from": float(m["from"]), "to": float(m["to"]), **kind})
     acts = [a for a in args.get("tags") or [] if a in ACTS or a == CUMSHOT]
     return add_marks(scene_id, server, markers, acts, bool(markers), bool(acts), made_by(settings_now(server)))
@@ -3322,7 +3421,10 @@ def main() -> None:
         handler = OPERATIONS.get(args.get("op"))
         if handler is None:
             raise ValueError(f"unknown operation: {args.get('op')!r}")
-        reply = {"output": handler(args, request.get("server_connection") or {})}
+        output = handler(args, request.get("server_connection") or {})
+        if isinstance(output, dict):
+            output = {**output, "act_info": {act: {"label": v["label"], "colour": v["colour"]} for act, v in ACT_INFO.items()}}
+        reply = {"output": output}
     except Exception as error:
         reply = {"error": str(error)}
     sys.stdout.write(json.dumps(reply))

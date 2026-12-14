@@ -111,16 +111,13 @@ assert.equal(heatColor(2, 0.7), "rgb(255, 241, 194)");
   ]);
 }
 
-// A shade per act: every act in the settings' groups has its own, the
-// first of a group keeps the group's colour, and an act it doesn't know
-// keeps the old amber.
+// Colours come from the act table in the backend's replies (the table
+// itself is tested in Python); an act not in it keeps the old amber.
 {
-  const groups = vm.runInContext("ACT_GROUPS", context);
-  const colours = groups.flatMap((group) => group.acts.map(([act]) => actColour(act)));
-  assert.ok(colours.every((colour) => /^#[0-9a-f]{6}$/.test(colour) && colour !== "#f5b400"));
-  assert.equal(new Set(colours).size, colours.length);
+  const info = vm.runInContext("ACT_INFO", context);
+  assert.equal(actColour("missionary"), "#f5b400"); // no reply yet
+  info.set("missionary", { label: "Missionary", colour: "#5b9dff" });
   assert.equal(actColour("missionary"), "#5b9dff");
-  assert.notEqual(actColour("cowgirl"), actColour("missionary"));
   assert.equal(actColour("something new"), "#f5b400");
 }
 
