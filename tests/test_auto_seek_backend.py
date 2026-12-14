@@ -1510,6 +1510,35 @@ def test_a_run_marks_every_scene_a_stash_filter_matches(backend, monkeypatch):
     assert second["name"] == "1 scene" and backend.run_status({"run_id": out["run_id"]}, {})["done"] == 1
 
 
+def test_a_run_pauses_resumes_cancels_and_undoes(backend, monkeypatch):
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        return acts
+
+    settings = {}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    run = backend.start_run({"ids": ["1", "2"], "markers": True}, {})["run_id"]
+    pending = lambda: sorted(r[0] for r in backend.cache().execute("SELECT scene_id FROM pending"))
+    act = lambda action: backend.run_action({"run_id": run, "action": action}, {})
+    out = act("pause")
+    assert (out["paused"], out["queued"], out["finished"], pending()) == (2, 0, False, [])
+    out = act("resume")
+    assert (out["paused"], out["queued"], pending()) == (0, 2, ["1", "2"])
+    backend.work_on("1", {}, settings)
+    assert len(stash.markers) == 1
+    out = act("cancel")
+    assert (out["done"], out["cancelled"], out["finished"]) == (1, 1, True) and "2" not in pending()  # (the worker loop clears scene 1)
+    out = act("undo")  # takes back exactly what this run added
+    assert out["undone"] == {"markers": 1, "tags": 0} and stash.markers == []
+    with pytest.raises(ValueError):
+        act("explode")
+
+
 def test_scenes_page_selection_marks_after_the_scan(backend, monkeypatch):
     def acts_at(t):
         acts = [0.01] * len(backend.ACTS)

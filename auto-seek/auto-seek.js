@@ -1956,8 +1956,14 @@
         const filter = listFilter;
         menu.appendChild(item("Auto Seek: add markers to this filter…", () => filterSheet(filterLook(filter))));
       }
+      menu.appendChild(item("Auto Seek: runs", () => goToRuns()));
     }, 0);
   }, true);
+
+  // The Runs page.
+  function goToRuns() {
+    window.location.assign(RUNS_PATH);
+  }
 
   // Every scene the list's filter matches (not only the page shown), as one
   // run the background worker goes through; its progress is one count.
@@ -1985,7 +1991,7 @@
     const go = bar.querySelector(".auto-seek-bulk-go");
     go.disabled = check.timeline === false || check.total === 0;
     bar.addEventListener("change", () => { go.disabled = check.timeline === false || check.total === 0 || !bar.querySelector(".auto-seek-bulk-m").checked && !bar.querySelector(".auto-seek-bulk-t").checked; });
-    go.addEventListener("click", () => followRun(bar, { op: "start_run", ...look, name: `Filter · ${plural(check.total, "scene")}`,
+    go.addEventListener("click", () => followRun(bar, { op: "start_run", ...look, name: `${look.q ? `“${look.q}”` : "Filter"} · ${plural(check.total, "scene")}`,
       markers: bar.querySelector(".auto-seek-bulk-m").checked, tags: bar.querySelector(".auto-seek-bulk-t").checked }));
   }
 
@@ -2021,7 +2027,8 @@
     if (!bar.isConnected) return;
     bar.classList.add("is-done");
     bar.innerHTML = `<p class="auto-seek-bulk-tally">Added <b>${plural(run.added.markers, "marker")}</b>${run.added.tags ? ` and ${plural(run.added.tags, "scene tag")}` : ""} to ${plural(run.total, "scene")}` +
-      `${run.failed ? ` · ${run.failed} couldn't be scanned` : ""}.</p><div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-close">Close</button></div>`;
+      `${run.failed ? ` · ${run.failed} couldn't be scanned` : ""}.</p><div class="auto-seek-bulk-foot"><button type="button" class="btn btn-secondary auto-seek-bulk-runs">All runs</button><button type="button" class="btn btn-secondary auto-seek-bulk-close">Close</button></div>`;
+    bar.querySelector(".auto-seek-bulk-runs").addEventListener("click", () => { bar.remove(); goToRuns(); });
     burst(bar.querySelector("b"), ["#ffb81f", "#5b9dff", "#ff5fa2", "#b98cff", "#2dd4bf"]);
     bar.querySelector(".auto-seek-bulk-close").addEventListener("click", () => bar.remove());
   }
@@ -3393,6 +3400,104 @@
       view.timelineWatching = false;
     })();
   }
+
+  // ── Runs page (/plugins/auto-seek) ──────────────────────────────────────
+
+  // Every run (a Scenes page filter or selection marked in one go): its
+  // progress, and Pause / Resume / Cancel / Undo. Runs start on the Scenes
+  // page, where Stash's own filter picks the scenes.
+  const RUNS_PATH = "/plugins/auto-seek";
+
+  function runState(run) {
+    if (run.paused) return { key: "paused", label: "Paused" };
+    if (!run.finished) return { key: "running", label: "Running" };
+    if (run.cancelled) return { key: "cancelled", label: "Cancelled" };
+    return { key: "done", label: "Done" };
+  }
+
+  function runWhen(iso) {
+    const at = new Date(iso);
+    if (Number.isNaN(at.getTime())) return "";
+    const today = new Date();
+    const day = at.toDateString() === today.toDateString() ? "today" :
+      at.toDateString() === new Date(today.getTime() - 864e5).toDateString() ? "yesterday" : at.toLocaleDateString();
+    return `${day} ${at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}`;
+  }
+
+  function RunCard({ run, onAction }) {
+    const { React } = window.PluginApi;
+    const h = React.createElement;
+    const [asking, setAsking] = React.useState(null);
+    const [busy, setBusy] = React.useState(false);
+    const state = runState(run);
+    const finished = run.done + run.failed + run.cancelled;
+    const pct = Math.round((run.done + run.failed) / Math.max(1, run.total) * 100);
+    const act = async (action) => {
+      setBusy(true);
+      try { await onAction(run.run_id, action); } finally { setBusy(false); setAsking(null); }
+    };
+    const button = (label, action, danger, confirm) => h("button", {
+      type: "button", disabled: busy, className: `btn btn-sm ${danger ? "auto-seek-runs-danger" : "btn-secondary"}`,
+      onClick: () => (confirm && asking !== action ? setAsking(action) : act(action)),
+    }, asking === action ? confirm : label);
+    const pills = [
+      `${run.done + run.failed} of ${plural(run.total, "scene")}`,
+      run.added.markers ? plural(run.added.markers, "marker") : null,
+      run.added.tags ? plural(run.added.tags, "scene tag") : null,
+      run.failed ? `${run.failed} failed` : null,
+      run.cancelled ? `${run.cancelled} not done` : null,
+    ].filter(Boolean);
+    return h("article", { className: `auto-seek-runs-card is-${state.key}` },
+      h("span", { className: "auto-seek-runs-icon", "aria-hidden": "true" },
+        state.key === "running" ? h("svg", { viewBox: "0 0 40 40" },
+          h("circle", { cx: 20, cy: 20, r: 16, className: "track" }),
+          h("circle", { cx: 20, cy: 20, r: 16, className: "fill", strokeDasharray: `${(pct / 100) * 100.5} 100.5`, transform: "rotate(-90 20 20)" })) :
+          state.key === "done" ? "✓" : state.key === "paused" ? "❚❚" : "–"),
+      h("div", { className: "auto-seek-runs-main" },
+        h("div", { className: "auto-seek-runs-title" }, h("b", null, run.name), h("span", null, `${state.label} · ${runWhen(run.created_at)}`)),
+        h("div", { className: "auto-seek-runs-pills" }, pills.map((text) => h("span", { key: text }, text)))),
+      h("div", { className: "auto-seek-runs-actions" },
+        state.key === "running" && button("Pause", "pause"),
+        state.key === "paused" && button("Resume", "resume"),
+        (state.key === "running" || state.key === "paused") && button("Cancel", "cancel", true, "Cancel the rest?"),
+        (run.added.markers || run.added.tags) ? button("Undo run", "undo", true,
+          `Remove ${[run.added.markers && plural(run.added.markers, "marker"), run.added.tags && plural(run.added.tags, "tag")].filter(Boolean).join(" and ")}?`) : null));
+  }
+
+  function RunsPage() {
+    const { React, libraries } = window.PluginApi;
+    const h = React.createElement;
+    const Link = libraries.ReactRouterDOM?.Link;
+    const [runs, setRuns] = React.useState(null);
+    const [error, setError] = React.useState(null);
+    const load = React.useCallback(async () => {
+      try { setRuns((await operation({ op: "runs", limit: 30 })).runs); setError(null); } catch (e) { setError(e.message); }
+    }, []);
+    React.useEffect(() => { load(); }, [load]);
+    const live = (runs || []).some((run) => !run.finished);
+    React.useEffect(() => {
+      if (!live) return undefined;
+      const timer = setInterval(load, 5000);
+      return () => clearInterval(timer);
+    }, [live, load]);
+    const onAction = async (run_id, action) => { await operation({ op: "run_action", run_id, action }); await load(); };
+    const toScenes = Link ? h(Link, { to: "/scenes", className: "btn btn-primary" }, "Open Scenes") : h("a", { href: "/scenes", className: "btn btn-primary" }, "Open Scenes");
+    return h("div", { className: "auto-seek-runs" },
+      h("header", { className: "auto-seek-runs-head" },
+        h("span", { className: "auto-seek-runs-logo", "aria-hidden": "true" }, "◎"),
+        h("div", null, h("h1", null, "Auto Seek"), h("p", null, "Runs mark many scenes in the background. Settings are under Settings › Plugins."))),
+      h("section", { className: "auto-seek-runs-start" },
+        h("div", null, h("h2", null, "Start a run"),
+          h("p", null, "Filter scenes in Stash (or load a saved filter), then open the ⋯ menu and pick ", h("b", null, "Auto Seek: add markers to this filter"), ". Select scenes first to mark only those.")),
+        toScenes),
+      h("section", { className: "auto-seek-runs-list" },
+        h("h2", null, "Runs"),
+        error && h("p", { className: "auto-seek-runs-empty" }, `Couldn't load runs: ${error}`),
+        runs && !runs.length && h("p", { className: "auto-seek-runs-empty" }, "No runs yet."),
+        (runs || []).map((run) => h(RunCard, { key: run.run_id, run, onAction }))));
+  }
+
+  window.PluginApi?.register?.route?.(RUNS_PATH, RunsPage);
 
   // ── settings page ──────────────────────────────────────────────────────
 

@@ -2737,7 +2737,7 @@ def run_status(args: dict, server: dict) -> dict:
         if row is None:
             raise ValueError(f"No run {run_id}")
         rows = connection.execute("SELECT state, result FROM marker_queue WHERE run_id = ?", (run_id,)).fetchall()
-    count = {"queued": 0, "done": 0, "failed": 0}
+    count = {"queued": 0, "done": 0, "failed": 0, "paused": 0, "cancelled": 0}
     added = {"markers": 0, "tags": 0}
     for state, result in rows:
         count[state] = count.get(state, 0) + 1
@@ -2747,8 +2747,47 @@ def run_status(args: dict, server: dict) -> dict:
     # Scenes a later run took over count as finished here.
     moved = max(0, row[4] - len(rows))
     return {"run_id": row[0], "name": row[1], "markers": bool(row[2]), "tags": bool(row[3]), "total": row[4], "created_at": row[5],
-            "queued": count["queued"], "done": count["done"] + moved, "failed": count["failed"], "added": added,
-            "finished": count["queued"] == 0}  # fmt: skip
+            "queued": count["queued"], "done": count["done"] + moved, "failed": count["failed"], "paused": count["paused"],
+            "cancelled": count["cancelled"], "added": added, "finished": count["queued"] == 0 and count["paused"] == 0}  # fmt: skip
+
+
+def run_action(args: dict, server: dict) -> dict:
+    """Op "run_action": pause, resume, cancel or undo one run. Pause and
+    cancel take its waiting scenes off the worker's list (a paused run keeps
+    them for Resume); undo also takes back what the run added, as Undo does
+    on a scene: markers edited since stay as the viewer's."""
+    run_id, action = int(args["run_id"]), args.get("action")
+    if action not in ("pause", "resume", "cancel", "undo"):
+        raise ValueError(f"unknown run action: {action!r}")
+    with contextlib.closing(cache()) as connection, connection:
+        if action == "resume":
+            ids = [r[0] for r in connection.execute("SELECT scene_id FROM marker_queue WHERE run_id = ? AND state = 'paused'", (run_id,))]
+            connection.execute("UPDATE marker_queue SET state = 'queued' WHERE run_id = ? AND state = 'paused'", (run_id,))
+            connection.executemany(
+                "INSERT INTO pending (scene_id, added_at, priority) VALUES (?, ?, 1) "
+                "ON CONFLICT(scene_id) DO UPDATE SET priority = max(priority, 1)",
+                [(i, now()) for i in ids],
+            )
+        else:
+            waiting = ("queued",) if action == "pause" else ("queued", "paused")
+            marks = ",".join("?" * len(waiting))
+            ids = [r[0] for r in connection.execute(
+                f"SELECT scene_id FROM marker_queue WHERE run_id = ? AND state IN ({marks})", (run_id, *waiting))]  # fmt: skip
+            connection.execute(
+                f"UPDATE marker_queue SET state = ? WHERE run_id = ? AND state IN ({marks})",
+                ("paused" if action == "pause" else "cancelled", run_id, *waiting),
+            )
+            for i in range(0, len(ids), 500):
+                part = ids[i : i + 500]
+                connection.execute(f"DELETE FROM pending WHERE scene_id IN ({','.join('?' * len(part))})", part)
+        marked = [r[0] for r in connection.execute("SELECT scene_id FROM marker_run WHERE run_id = ?", (run_id,))] if action == "undo" else []
+    if action == "resume":
+        start_worker(server)
+    undone = {"markers": 0, "tags": 0}
+    for scene_id in marked:
+        out = undo_marks(scene_id, server)
+        undone = {k: undone[k] + out[k] for k in undone}
+    return {**run_status({"run_id": run_id}, server), "undone": undone}
 
 
 def runs_view(args: dict, server: dict) -> dict:
@@ -3511,6 +3550,7 @@ OPERATIONS = {
     "start_run": start_run,
     "run_status": run_status,
     "runs": runs_view,
+    "run_action": run_action,
     "markers_task": markers_task,
     "refresh_markers_task": refresh_task,
     "remove_markers_task": remove_task,
