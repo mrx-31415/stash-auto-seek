@@ -103,19 +103,20 @@ MODELS = {
         "url": HF + "auto-seek-acts-pecb16-v2.onnx",
         "sha256": "e44f5f258275de072ecce09d0d2b59569bbe6fa173b9c1f107c5d4505e706cb7",
         "size": 147503082,
-        "id": "acts-pecb16-v3f",
+        "id": "acts-pecb16-v3g",
         "embedding": 1024,
-        # v3f: the same model with a timeline head that also tells the subacts
-        # apart (reverse cowgirl, standing doggy, face sitting, ...); its class
+        # v3g: the same model with a timeline head that also tells the subacts
+        # apart (reverse cowgirl, standing doggy, face sitting, ...), trained on
+        # every frame of a subact's stretch so it stays on through it; its class
         # names come with it, so the outputs are read by name.
         "head": {
-            "path": "models/auto-seek-acts-pecb16-v3f-head.onnx",
-            "url": HF + "auto-seek-acts-pecb16-v3f-head.onnx",
-            "sha256": "265133c9b9d57b463b18a8a2e9cf57539a46a423aa420a2b5097d146ca76c06c",
+            "path": "models/auto-seek-acts-pecb16-v3g-head.onnx",
+            "url": HF + "auto-seek-acts-pecb16-v3g-head.onnx",
+            "sha256": "71a8a579003ed1d43501a755316d1f762552c914b75e55b3107d31cc717dc157",
             "size": 4263157,
             "classes": {
-                "path": "models/auto-seek-acts-pecb16-v3f-head.json",
-                "url": HF + "auto-seek-acts-pecb16-v3f-head.json",
+                "path": "models/auto-seek-acts-pecb16-v3g-head.json",
+                "url": HF + "auto-seek-acts-pecb16-v3g-head.json",
                 "sha256": "f606451c09539d5b0e68783cfd0cf439097dbce523101a11ba35d566fd2cbb42",
                 "size": 476,
             },
