@@ -3450,6 +3450,7 @@
       run.added.tags ? plural(run.added.tags, "scene tag") : null,
       run.failed ? `${run.failed} failed` : null,
       run.cancelled ? `${run.cancelled} not done` : null,
+      run.marked ? `${run.checked} of ${run.marked} checked` : null,
     ].filter(Boolean);
     return h("article", { className: `auto-seek-runs-card is-${state.key}` },
       h("span", { className: "auto-seek-runs-icon", "aria-hidden": "true" },
@@ -3464,11 +3465,19 @@
         state.key === "running" && button("Pause", "pause"),
         state.key === "paused" && button("Resume", "resume"),
         (state.key === "running" || state.key === "paused") && button("Cancel", "cancel", true, "Cancel the rest?"),
+        run.marked ? h("a", { className: "btn btn-sm btn-primary", href: `${RUNS_PATH}/check?run=${run.run_id}` }, "Check markers") : null,
         (run.added.markers || run.added.tags) ? button("Undo run", "undo", true,
           `Remove ${[run.added.markers && plural(run.added.markers, "marker"), run.added.tags && plural(run.added.tags, "tag")].filter(Boolean).join(" and ")}?`) : null));
   }
 
-  function RunsPage() {
+  // Stash renders plugin routes outside its route switch, so this one (a
+  // prefix of the Check page's) would show under it too: exact path only.
+  function RunsPage(props) {
+    const path = (props?.location?.pathname || window.location.pathname).replace(/\/+$/, "");
+    return path === RUNS_PATH ? window.PluginApi.React.createElement(RunsList) : null;
+  }
+
+  function RunsList() {
     const { React, libraries } = window.PluginApi;
     const h = React.createElement;
     const Link = libraries.ReactRouterDOM?.Link;
@@ -3502,6 +3511,122 @@
   }
 
   window.PluginApi?.register?.route?.(RUNS_PATH, RunsPage);
+
+  // ── Check page (/plugins/auto-seek/check?run=N) ─────────────────────────
+
+  // A run's scenes one at a time: every marker with play, its act, its
+  // start (±5 s, or where the player is) and remove. An Auto Seek marker
+  // changed here becomes the viewer's own; one removed doesn't come back.
+  const CHECK_PATH = `${RUNS_PATH}/check`;
+  const FIND_TITLES = "query AutoSeekTitles($ids: [Int!]) { findScenes(scene_ids: $ids, filter: { per_page: -1 }) { scenes { id title files { basename duration } } } }";
+
+  function CheckPage() {
+    const { React, libraries } = window.PluginApi;
+    const h = React.createElement;
+    const Link = libraries.ReactRouterDOM?.Link;
+    const runId = Number(new URLSearchParams(window.location.search).get("run"));
+    const [scenes, setScenes] = React.useState(null);
+    const [titles, setTitles] = React.useState({});
+    const [at, setAt] = React.useState(0);
+    const [view, setView] = React.useState(null);
+    const [busy, setBusy] = React.useState(false);
+    const [asking, setAsking] = React.useState(null);
+    const [error, setError] = React.useState(null);
+    const video = React.useRef(null);
+    React.useEffect(() => {
+      (async () => {
+        try {
+          const list = (await operation({ op: "run_scenes", run_id: runId })).scenes;
+          setScenes(list);
+          const first = list.findIndex((scene) => !scene.checked);
+          setAt(first < 0 ? 0 : first);
+          const found = await graphql(FIND_TITLES, { ids: list.map((scene) => Number(scene.scene_id)) });
+          setTitles(Object.fromEntries((found?.findScenes?.scenes || []).map((scene) => [scene.id, scene])));
+        } catch (e) { setError(e.message); }
+      })();
+    }, [runId]);
+    const current = scenes?.[at];
+    React.useEffect(() => {
+      if (!current) return;
+      setView(null); setAsking(null);
+      operation({ op: "check_markers", scene_id: current.scene_id }).then(setView, (e) => setError(e.message));
+    }, [current?.scene_id]);
+    const edit = async (change) => {
+      setBusy(true);
+      try { setView(await operation({ op: "edit_marker", scene_id: current.scene_id, ...change })); setError(null); }
+      catch (e) { setError(e.message); }
+      finally { setBusy(false); setAsking(null); }
+    };
+    const play = (time) => { const v = video.current; if (v) { v.currentTime = time; v.play?.().catch(() => {}); } };
+    const next = async () => {
+      if (!current) return;
+      await operation({ op: "check_scene", scene_id: current.scene_id, checked: true });
+      const list = scenes.map((scene, i) => (i === at ? { ...scene, checked: true } : scene));
+      setScenes(list);
+      const after = list.findIndex((scene, i) => i > at && !scene.checked);
+      if (after >= 0) setAt(after);
+    };
+    React.useEffect(() => {
+      const key = (event) => {
+        if (event.key !== "j" || event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.target.closest?.("input, select, textarea, [contenteditable]")) return;
+        event.preventDefault();
+        next();
+      };
+      document.addEventListener("keydown", key);
+      return () => document.removeEventListener("keydown", key);
+    });
+    const name = (scene) => titles[scene.scene_id]?.title || titles[scene.scene_id]?.files?.[0]?.basename || `Scene ${scene.scene_id}`;
+    const duration = titles[current?.scene_id]?.files?.[0]?.duration || Math.max(1, ...(view?.markers || []).map((m) => m.to || m.from + 30));
+    const back = Link ? h(Link, { to: RUNS_PATH, className: "auto-seek-check-back" }, "← Runs") : h("a", { href: RUNS_PATH, className: "auto-seek-check-back" }, "← Runs");
+    if (!runId) return h("div", { className: "auto-seek-runs" }, back, h("p", null, "Open this page from a run."));
+    const checkedCount = (scenes || []).filter((scene) => scene.checked).length;
+    return h("div", { className: "auto-seek-runs auto-seek-check" },
+      h("header", { className: "auto-seek-check-head" }, back,
+        h("div", null, h("h1", null, "Check markers"),
+          h("p", null, scenes ? `${plural(scenes.length, "scene")} · ${checkedCount} checked · changes go to Stash right away` : "Loading…"))),
+      error && h("p", { className: "auto-seek-runs-empty" }, error),
+      scenes && !scenes.length && h("p", { className: "auto-seek-runs-empty" }, "This run didn't add markers to any scene."),
+      current && h("div", { className: "auto-seek-check-body" },
+        h("nav", { className: "auto-seek-check-list", "aria-label": "Scenes in this run" },
+          scenes.map((scene, i) => h("button", { type: "button", key: scene.scene_id, onClick: () => setAt(i), "aria-current": i === at ? "true" : undefined,
+            className: `auto-seek-check-item${i === at ? " is-on" : ""}${scene.checked ? " is-checked" : ""}` },
+            h("span", { className: "auto-seek-check-dot", "aria-hidden": "true" }, scene.checked ? "✓" : ""),
+            h("span", { className: "auto-seek-check-name" }, name(scene)),
+            h("span", { className: "auto-seek-check-n" }, String(scene.markers))))),
+        h("section", { className: "auto-seek-check-main" },
+          h("div", { className: "auto-seek-check-player" },
+            h("video", { ref: video, src: `/scene/${current.scene_id}/stream`, controls: true, preload: "metadata", key: current.scene_id })),
+          h("div", { className: "auto-seek-check-strip", "aria-hidden": "true" },
+            (view?.markers || []).map((m) => h("span", { key: m.id, title: m.tag,
+              style: { left: `${(m.from / duration) * 100}%`, width: `${Math.max(0.6, (((m.to ?? m.from + 20) - m.from) / duration) * 100)}%`,
+                background: m.act ? actColour(m.act) : "#8899a6" } }))),
+          h("div", { className: "auto-seek-check-rows" },
+            !view ? h("p", { className: "auto-seek-runs-empty" }, "Loading markers…") :
+            !view.markers.length ? h("p", { className: "auto-seek-runs-empty" }, "No markers left on this scene.") :
+            view.markers.map((m) => h("div", { key: m.id, className: "auto-seek-check-row" },
+              h("button", { type: "button", className: "auto-seek-check-play", "aria-label": `Play from ${formatTime(m.from)}`, onClick: () => play(m.from) },
+                h("svg", { viewBox: "0 0 24 24", width: 12, height: 12, "aria-hidden": "true" }, h("path", { d: "M7 4l13 8-13 8z", fill: "currentColor" }))),
+              h("span", { className: "auto-seek-check-swatch", style: { background: m.act ? actColour(m.act) : "#8899a6" } }),
+              h("select", { "aria-label": "Act", value: m.act || "", disabled: busy, onChange: (e) => e.target.value && edit({ marker_id: m.id, act: e.target.value }) },
+                !m.act && h("option", { value: "" }, m.tag),
+                view.acts.map(([act, label]) => h("option", { key: act, value: act }, label))),
+              h("div", { className: "auto-seek-check-time", role: "group", "aria-label": "Start" },
+                h("button", { type: "button", disabled: busy, onClick: () => edit({ marker_id: m.id, from: m.from - 5 }) }, "−5 s"),
+                h("span", null, formatTime(m.from)),
+                h("button", { type: "button", disabled: busy, onClick: () => edit({ marker_id: m.id, from: m.from + 5 }) }, "+5 s"),
+                h("button", { type: "button", disabled: busy, onClick: () => edit({ marker_id: m.id, from: video.current?.currentTime ?? m.from }) }, "At playhead")),
+              h("span", { className: `auto-seek-check-who${m.auto ? " is-auto" : ""}` }, m.auto ? "Auto Seek" : "yours"),
+              h("button", { type: "button", disabled: busy, className: "auto-seek-check-remove",
+                "aria-label": asking === m.id ? `Confirm removing ${m.tag}` : `Remove ${m.tag}`,
+                onClick: () => (asking === m.id ? edit({ marker_id: m.id, remove: true }) : setAsking(m.id)) }, asking === m.id ? "Remove?" : "✕")))),
+          h("div", { className: "auto-seek-check-foot" },
+            h("span", null, "Changed markers become yours: Auto Seek won't touch them again. Removed ones won't come back."),
+            h("button", { type: "button", className: "btn btn-primary", onClick: next }, current.checked ? "Checked · next" : "Looks good · next scene", h("kbd", null, "J"))))));
+  }
+
+  window.PluginApi?.register?.route?.(CHECK_PATH, CheckPage);
+
 
   // ── settings page ──────────────────────────────────────────────────────
 

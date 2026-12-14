@@ -911,6 +911,14 @@ def cache() -> sqlite3.Connection:
             PRAGMA user_version = 9;
             """
         )
+    if version < 10:
+        # When the viewer went through a scene's markers on the Check page.
+        connection.executescript(
+            """
+            ALTER TABLE marker_run ADD COLUMN checked_at TEXT;
+            PRAGMA user_version = 10;
+            """
+        )
     return connection
 
 
@@ -1983,6 +1991,13 @@ START_FLOOR = {"breast worship": 0.80}
 # markers as a second tag.
 CUMSHOT = "cumshot"
 ACT_INFO[CUMSHOT] = {"label": "Cumshot", "colour": "#b98cff", "use": "marker", "tags": ["Cumshot", "Cum Shot", "Cum"]}  # the four finishes as one
+
+
+def marked_acts() -> list[str]:
+    """The acts a marker can have: those Auto Seek writes markers for (a
+    subact only when it's split out as a marker of its own), cum shot as one."""
+    return [a for a in SHOWN_ACTS if a == CUMSHOT or (ACT_INFO.get(a, {}).get("use") == "marker"
+            and (not ACT_INFO[a].get("parent") or ACT_INFO[a].get("split")))]  # fmt: skip
 FINISH_COLS = tuple(ACTS.index(a) for a in FINISH)
 SHOWN_ACTS = tuple(a for a in ACTS if a not in FINISH) + (CUMSHOT,)
 
@@ -2395,9 +2410,12 @@ def empty_run() -> dict:
 
 def save_run(scene_id: str, run: dict) -> None:
     with contextlib.closing(cache()) as connection, connection:
+        # An upsert, not a replace: the run and checked columns stay.
         connection.execute(
-            "INSERT OR REPLACE INTO marker_run (scene_id, markers, tags, markers_at, tags_at, undone_at, made_by, rejected) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO marker_run (scene_id, markers, tags, markers_at, tags_at, undone_at, made_by, rejected) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(scene_id) DO UPDATE SET markers = excluded.markers, tags = excluded.tags, "
+            "markers_at = excluded.markers_at, tags_at = excluded.tags_at, undone_at = excluded.undone_at, made_by = excluded.made_by, "
+            "rejected = excluded.rejected",
             (scene_id, json.dumps(run["markers"]), json.dumps(run["tags"]), run["markers_at"], run["tags_at"],
              run["undone_at"], run["made_by"], json.dumps(run["rejected"])),
         )  # fmt: skip
@@ -2794,6 +2812,9 @@ def run_status(args: dict, server: dict) -> dict:
         if row is None:
             raise ValueError(f"No run {run_id}")
         rows = connection.execute("SELECT state, result FROM marker_queue WHERE run_id = ?", (run_id,)).fetchall()
+        marked, checked = connection.execute(
+            "SELECT count(*), count(checked_at) FROM marker_run WHERE run_id = ?", (run_id,)
+        ).fetchone()
     count = {"queued": 0, "done": 0, "failed": 0, "paused": 0, "cancelled": 0}
     added = {"markers": 0, "tags": 0}
     for state, result in rows:
@@ -2805,7 +2826,8 @@ def run_status(args: dict, server: dict) -> dict:
     moved = max(0, row[4] - len(rows))
     return {"run_id": row[0], "name": row[1], "markers": bool(row[2]), "tags": bool(row[3]), "total": row[4], "created_at": row[5],
             "queued": count["queued"], "done": count["done"] + moved, "failed": count["failed"], "paused": count["paused"],
-            "cancelled": count["cancelled"], "added": added, "finished": count["queued"] == 0 and count["paused"] == 0}  # fmt: skip
+            "cancelled": count["cancelled"], "added": added, "finished": count["queued"] == 0 and count["paused"] == 0,
+            "marked": marked, "checked": checked}  # fmt: skip
 
 
 def run_action(args: dict, server: dict) -> dict:
@@ -2845,6 +2867,102 @@ def run_action(args: dict, server: dict) -> dict:
         out = undo_marks(scene_id, server)
         undone = {k: undone[k] + out[k] for k in undone}
     return {**run_status({"run_id": run_id}, server), "undone": undone}
+
+
+def run_scene_list(args: dict, server: dict) -> dict:
+    """Op "run_scenes": the scenes a run added markers or tags to, in the
+    order it did, each with how many markers it has and whether the viewer
+    checked it on the Check page."""
+    with contextlib.closing(cache()) as connection:
+        rows = connection.execute(
+            "SELECT r.scene_id, r.markers, r.checked_at FROM marker_run r LEFT JOIN marker_queue q ON q.scene_id = r.scene_id "
+            "WHERE r.run_id = ? ORDER BY q.rowid", (int(args["run_id"]),),
+        ).fetchall()  # fmt: skip
+    return {"scenes": [{"scene_id": s, "markers": len(json.loads(m or "[]")), "checked": bool(c)} for s, m, c in rows]}
+
+
+def act_of_tag(name: str) -> str | None:
+    """The act whose marker tag this is (its name, any case), if any."""
+    name = (name or "").strip().lower()
+    return next((act for act in marked_acts() if name in (n.lower() for n in tag_names(act))), None)
+
+
+def check_view(args: dict, server: dict) -> dict:
+    """Op "check_markers": a scene's markers for the Check page, Auto Seek's
+    (still as it wrote them) and the viewer's, with the acts a marker can be
+    changed to."""
+    scene_id = str(int(args["scene_id"]))
+    context = mark_context(scene_id, server)
+    names = {t["id"]: t["name"] for t in context["findTags"]["tags"]}
+    run = marker_run(scene_id) or empty_run()
+    try:
+        live = stash_query(server, MARKS_QUERY % "end_seconds", {"id": scene_id})["findScene"]["scene_markers"]
+    except ValueError as error:
+        if "end_seconds" not in str(error):
+            raise
+        live = stash_query(server, MARKS_QUERY % "", {"id": scene_id})["findScene"]["scene_markers"]
+    untouched = {rec[0] for rec in check_marks(scene_id, server, run)[0]} if run["markers"] else set()
+    markers = []
+    for m in sorted(live, key=lambda m: float(m["seconds"])):
+        tag = names.get(m["primary_tag"]["id"], "")
+        markers.append({"id": m["id"], "from": float(m["seconds"]), "to": m.get("end_seconds"), "tag": tag,
+                        "act": act_of_tag(tag), "auto": m["id"] in untouched})  # fmt: skip
+    return {"scene_id": scene_id, "markers": markers, "checked": bool(scene_checked(scene_id)),
+            "acts": [[act, act_label(act)] for act in marked_acts()]}
+
+
+def scene_checked(scene_id: str) -> str | None:
+    with contextlib.closing(cache()) as connection:
+        row = connection.execute("SELECT checked_at FROM marker_run WHERE scene_id = ?", (scene_id,)).fetchone()
+    return row[0] if row else None
+
+
+def edit_mark(args: dict, server: dict) -> dict:
+    """Op "edit_marker": change one marker's act and/or start, or remove it.
+    An Auto Seek marker changed here becomes the viewer's own (it loses the
+    Auto Seek tag and leaves the record, as an edit in Stash would); one
+    removed here is taken back as Undo does, so it isn't added again."""
+    scene_id, marker_id = str(int(args["scene_id"])), str(args["marker_id"])
+    run = marker_run(scene_id) or empty_run()
+    rec = next((r for r in run["markers"] if r[0] == marker_id), None)
+    if args.get("remove"):
+        if rec is not None:
+            undo_marks(scene_id, server, [marker_id])
+        else:
+            stash_query(server, "mutation AutoSeekUnmark($id: ID!) { sceneMarkerDestroy(id: $id) }", {"id": marker_id})
+        return check_view({"scene_id": scene_id}, server)
+    context = mark_context(scene_id, server)
+    tags = context["findTags"]["tags"]
+    live = next((m for m in context["findScene"]["scene_markers"] if m["id"] == marker_id), None)
+    if live is None:
+        raise ValueError("That marker is gone")
+    auto = match_tag(tags, [AUTO_TAG])
+    change = {"id": marker_id, "tag_ids": [t["id"] for t in live.get("tags") or [] if not auto or t["id"] != auto["id"]]}
+    if args.get("act"):
+        if args["act"] not in marked_acts():
+            raise ValueError(f"unknown act: {args['act']!r}")
+        found = match_tag(tags, tag_names(args["act"]))
+        change["primary_tag_id"] = found["id"] if found else stash_query(
+            server, "mutation AutoSeekTag($name: String!) { tagCreate(input: { name: $name }) { id } }", {"name": tag_names(args["act"])[0]}
+        )["tagCreate"]["id"]
+        change["tag_ids"] = [t for t in change["tag_ids"] if t != change["primary_tag_id"]]
+    if args.get("from") is not None:
+        change["seconds"] = max(0.0, float(args["from"]))
+    stash_query(server, "mutation AutoSeekKeep($input: SceneMarkerUpdateInput!) { sceneMarkerUpdate(input: $input) { id } }", {"input": change})
+    if rec is not None:
+        run["markers"] = [r for r in run["markers"] if r[0] != marker_id]
+        save_run(scene_id, run)
+    return check_view({"scene_id": scene_id}, server)
+
+
+def check_scene(args: dict, server: dict) -> dict:
+    """Op "check_scene": the viewer went through this scene (or, checked
+    false, wants to again)."""
+    scene_id = str(int(args["scene_id"]))
+    with contextlib.closing(cache()) as connection, connection:
+        connection.execute("INSERT OR IGNORE INTO marker_run (scene_id) VALUES (?)", (scene_id,))
+        connection.execute("UPDATE marker_run SET checked_at = ? WHERE scene_id = ?", (now() if args.get("checked", True) else None, scene_id))
+    return {"scene_id": scene_id, "checked": args.get("checked", True) is not False}
 
 
 def runs_view(args: dict, server: dict) -> dict:
@@ -3609,6 +3727,10 @@ OPERATIONS = {
     "run_status": run_status,
     "runs": runs_view,
     "run_action": run_action,
+    "run_scenes": run_scene_list,
+    "check_markers": check_view,
+    "edit_marker": edit_mark,
+    "check_scene": check_scene,
     "markers_task": markers_task,
     "refresh_markers_task": refresh_task,
     "remove_markers_task": remove_task,

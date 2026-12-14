@@ -1409,6 +1409,10 @@ class FakeStash:
             for m in self.markers:
                 if m["id"] == v["input"]["id"]:
                     m["tags"] = [{"id": t} for t in v["input"]["tag_ids"]]
+                    if "seconds" in v["input"]:
+                        m["seconds"] = v["input"]["seconds"]
+                    if "primary_tag_id" in v["input"]:
+                        m["primary_tag"] = {"id": v["input"]["primary_tag_id"]}
             return {"sceneMarkerUpdate": {"id": v["input"]["id"]}}
         if "sceneMarkerDestroy" in query:
             self.markers = [m for m in self.markers if m["id"] != v["id"]]
@@ -1537,6 +1541,44 @@ def test_a_run_pauses_resumes_cancels_and_undoes(backend, monkeypatch):
     assert out["undone"] == {"markers": 1, "tags": 0} and stash.markers == []
     with pytest.raises(ValueError):
         act("explode")
+
+
+def test_the_check_page_changes_moves_and_removes_a_runs_markers(backend, monkeypatch):
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        if 300 <= t < 500:
+            acts[backend.ACTS.index("oral on him")] = 0.95
+        return acts
+
+    settings = {}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    run = backend.start_run({"ids": ["1"], "markers": True}, {})["run_id"]
+    backend.work_on("1", {}, settings)
+    assert backend.run_scene_list({"run_id": run}, {})["scenes"] == [{"scene_id": "1", "markers": 2, "checked": False}]
+    view = backend.check_view({"scene_id": "1"}, {})
+    assert [(m["act"], m["auto"]) for m in view["markers"]] == [("oral on him", True), ("cowgirl", True)]
+    assert ["reverse cowgirl", "Reverse cowgirl"] in view["acts"] and ["handjob", "Handjob"] not in view["acts"]
+    auto = backend.match_tag(stash.tags, [backend.AUTO_TAG])["id"]
+    cowgirl = view["markers"][1]["id"]
+    # Changed to doggy: the viewer's own now (no Auto Seek tag, out of the record), a Doggy marker.
+    view = backend.edit_mark({"scene_id": "1", "marker_id": cowgirl, "act": "doggy style"}, {})
+    m = next(m for m in view["markers"] if m["id"] == cowgirl)
+    assert (m["act"], m["auto"]) == ("doggy style", False)
+    assert auto not in [t["id"] for t in next(x for x in stash.markers if x["id"] == cowgirl)["tags"]]
+    # Moved 5 s earlier, still listed.
+    view = backend.edit_mark({"scene_id": "1", "marker_id": cowgirl, "from": m["from"] - 5}, {})
+    assert next(m for m in view["markers"] if m["id"] == cowgirl)["from"] == m["from"] - 5
+    # Removing Auto Seek's own: taken back like Undo, so it won't come back.
+    blowjob = view["markers"][0]["id"]
+    view = backend.edit_mark({"scene_id": "1", "marker_id": blowjob, "remove": True}, {})
+    assert [m["id"] for m in view["markers"]] == [cowgirl] and backend.marker_run("1")["rejected"]
+    assert backend.check_scene({"scene_id": "1"}, {})["checked"] and backend.check_view({"scene_id": "1"}, {})["checked"]
+    assert backend.run_scene_list({"run_id": run}, {})["scenes"][0]["checked"] is True
 
 
 def test_scenes_page_selection_marks_after_the_scan(backend, monkeypatch):
