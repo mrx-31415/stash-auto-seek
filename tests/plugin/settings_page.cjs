@@ -76,7 +76,9 @@ for (const extra of [[], ["legacy context"]]) {
 // more, whatever they are) passes on unchanged, in the same array.
 {
   const selected = new Set(["3", "5"]);
-  for (const args of [[{ selectedIds: selected, scenes: [] }], [{ selectedIds: selected }, { extra: 1 }, "more"], [null], [undefined, 2], []]) {
+  const filter = { makeFilter: () => ({}), makeFindFilter: () => ({ q: "x" }) };
+  for (const args of [[{ selectedIds: selected, scenes: [] }], [{ selectedIds: selected }, { extra: 1 }, "more"], [{ filter, selectedIds: new Set() }],
+    [{ filter: { makeFilter: 1 } }], [null], [undefined, 2], []]) {
     const copy = [...args];
     const out = listBefore.apply({ self: true }, args);
     assert.equal(out.length, copy.length);

@@ -375,7 +375,14 @@ def test_raw_interface_replies_with_output_or_error(backend, monkeypatch, capsys
     ):
         monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(request)))
         backend.main()
-        assert key in json.loads(capsys.readouterr().out)
+        reply = json.loads(capsys.readouterr().out)
+        assert key in reply
+    # Every reply carries the act table: the page's labels and colours come from it.
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"args": {"op": "status"}})))
+    backend.main()
+    info = json.loads(capsys.readouterr().out)["output"]["act_info"]
+    assert info["fingers during sex"] == {"label": "Fingers during sex", "colour": "#0e9aa7"}
+    assert set(info) == {*backend.ACTS, backend.CUMSHOT}
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
@@ -983,11 +990,14 @@ def test_timeline_grid_runs_left_to_right(backend):
 def fake_scene(backend, monkeypatch, acts_at, duration=1800, settings=None, head=False):
     """A scene the backend cuts and scores without ffmpeg or a model: the
     model's act scores come from acts_at(time). Without `head`, no model has a
-    timeline head: the timeline reads the model's own scores."""
+    timeline head: the timeline reads the model's own scores. A faked head has
+    no classes file of its own (a test adds one): its outputs are the model's acts."""
     cut: list[float] = []
-    if not head:
-        for size in backend.MODELS:
+    for size in backend.MODELS:
+        if not head:
             monkeypatch.delitem(backend.MODELS[size], "head", raising=False)
+        elif "head" in backend.MODELS[size]:
+            monkeypatch.setitem(backend.MODELS[size], "head", {k: v for k, v in backend.MODELS[size]["head"].items() if k != "classes"})
 
     class Session:
         def score(self, pixels, features):
@@ -1053,6 +1063,79 @@ def test_timeline_finds_where_each_act_first_shows(backend, monkeypatch):
     settings["timelineSpacing"] = 5
     assert backend.scan_timeline("1", {})["model"].endswith("/x5+t80p10")
     assert 1800 / 10 - 20 < len(cut) < 1800 / 10 + 20  # only the new half of the grid
+
+
+@pytest.mark.parametrize("extra", [None, (), ("fingers during sex",), ("fingers during sex", "an act from a newer head")])
+def test_a_head_names_its_outputs_in_its_classes_file(backend, monkeypatch, extra):
+    # A head's outputs are the acts its classes file names, in order (no file:
+    # the model's own acts). An act it names lands at its place in ACTS; one
+    # it doesn't reads 0; a name this plugin doesn't know is skipped.
+    fds = backend.ACTS.index("fingers during sex")
+    n = len(backend.MODEL_ACTS)
+    assert backend.ACTS[:n] == backend.MODEL_ACTS and fds >= n
+    names = list(backend.MODEL_ACTS) + list(extra or ())
+
+    def acts_at(t):
+        return [0.01] * n
+
+    class Head:
+        def scores(self, rows):
+            return [[0.01] * n + [0.9] * len(extra or ()) for _ in rows]
+
+    cut, settings = fake_scene(
+        backend, monkeypatch, acts_at, settings={"accurateModel": True}, head=True
+    )
+    if extra is not None:
+        entry = {"path": "models/test-head.json", "url": "u", "sha256": "x", "size": 1}
+        backend.write_json(backend.target_of(entry), {"classes": names})
+        monkeypatch.setitem(backend.MODELS["accurate"]["head"], "classes", entry)
+    monkeypatch.setattr(backend, "_scorer", {})
+    monkeypatch.setattr(backend, "head_scorer", lambda: Head())
+    row = backend.scan_timeline("1", {})
+    scores = [a for t, a in row["frames"] if a is not None and t % 10 == 0]
+    assert scores and all(len(a) == len(backend.ACTS) for a in scores)
+    assert {a[fds] for a in scores} == ({90} if extra else {0})
+    assert "fingers during sex" in backend.SHOWN_ACTS
+
+
+def test_a_classes_file_must_start_with_the_models_acts(backend, monkeypatch):
+    entry = {"path": "models/bad-head.json", "url": "u", "sha256": "x", "size": 1}
+    backend.write_json(backend.target_of(entry), {"classes": ["kissing", "nothing yet"]})
+    monkeypatch.setitem(backend.MODEL.setdefault("head", {}), "classes", entry)
+    monkeypatch.setattr(backend, "_scorer", {})
+    with pytest.raises(ValueError, match="model's own acts"):
+        backend.head_classes()
+
+
+def test_every_act_has_a_label_colour_and_use(backend):
+    assert len(set(backend.ACTS)) == len(backend.ACTS)
+    for act in (*backend.ACTS, backend.CUMSHOT):
+        info = backend.ACT_INFO[act]
+        assert info["label"] and info["colour"].startswith("#") and info["use"] in ("marker", "timeline", "dropped", "internal")
+    shown = [backend.ACT_INFO[a]["colour"] for a in backend.SHOWN_ACTS if a != backend.CUMSHOT and a not in backend.DROPPED]
+    assert len(set(shown)) == len(shown)  # a shade of its own for every lane
+    assert backend.DROPPED == ("rimming",)
+    assert {"handjob", "fingering", "fingers during sex"} <= set(backend.UNMARKED)
+    for act in backend.ACTS:   # a subact's parent is an act of its own, never itself a subact
+        parent = backend.ACT_INFO[act].get("parent")
+        assert parent is None or (parent in backend.MODEL_ACTS and not backend.ACT_INFO[parent].get("parent"))
+    assert backend.SUBACTS["cowgirl"] == ("reverse cowgirl",) and backend.tag_names("reverse cowgirl") == ["Reverse Cowgirl"]
+    assert backend.tag_names("oral on her")[0] == "Pussy Licking" and backend.tag_names("kissing") == ["Kissing"]
+
+
+def test_a_timeline_saved_before_new_acts_still_makes_markers(backend):
+    # Frames saved with the model's acts only (before EXTRA_ACTS grew) are
+    # padded when read: markers, the timeline view and stored scores work.
+    n = len(backend.MODEL_ACTS)
+    assert len(backend.ACTS) > n
+    oral = backend.MODEL_ACTS.index("oral on him")
+    frames = [[t, [0.95 if (j == oral and 300 <= t < 700) else 0.01 for j in range(n)]] for t in range(0, 1800, 10)]
+    model = backend.timeline_id(backend.size_of({}), 10)
+    backend.save_timeline("5", model, 1800, dict(frames), {}, 1)
+    row = backend.load_timeline("5")
+    assert all(len(a) == len(backend.ACTS) for t, a in row["frames"] if a is not None)
+    plan = backend.propose_markers(row["frames"], 1800, 10, {}, 0.8)
+    assert [(m["act"], m["from"]) for m in plan] == [("oral on him", 300)]
 
 
 def test_timeline_head_scores_the_grid(backend, monkeypatch):
@@ -1326,6 +1409,10 @@ class FakeStash:
             for m in self.markers:
                 if m["id"] == v["input"]["id"]:
                     m["tags"] = [{"id": t} for t in v["input"]["tag_ids"]]
+                    if "seconds" in v["input"]:
+                        m["seconds"] = v["input"]["seconds"]
+                    if "primary_tag_id" in v["input"]:
+                        m["primary_tag"] = {"id": v["input"]["primary_tag_id"]}
             return {"sceneMarkerUpdate": {"id": v["input"]["id"]}}
         if "sceneMarkerDestroy" in query:
             self.markers = [m for m in self.markers if m["id"] != v["id"]]
@@ -1386,6 +1473,112 @@ def test_markers_added_after_a_scan_once_and_taken_back(backend, monkeypatch):
     assert stash.markers == [] and stash.scene_tags == [] and stash.fields == {}
     assert backend.auto_marks("1", {}, settings) == {"markers": 0, "tags": 0}
     assert stash.markers == []
+
+
+def test_a_run_marks_every_scene_a_stash_filter_matches(backend, monkeypatch):
+    # The Scenes page's filter (Stash's own scene_filter and search text) picks
+    # the scenes; the run's progress is one count and its markers remember it.
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        return acts
+
+    settings = {"onlyTag": "Favourite"}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    asked = []
+
+    def query(server, q, variables):
+        if "AutoSeekFilter" in q:
+            asked.append(variables)
+            return {"findScenes": {"count": 2, "scenes": [{"id": "1"}, {"id": "2"}]}}
+        return stash(server, q, variables)
+
+    monkeypatch.setattr(backend, "stash_query", query)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    look = {"scene_filter": {"studios": {"value": ["7"], "modifier": "INCLUDES"}}, "q": "beach"}
+    assert backend.filter_check(look, {}) == {"total": 2, "scanned": 0, "marked": 0, "timeline": True}
+    assert asked[-1] == {"f": look["scene_filter"], "ff": {"per_page": -1, "q": "beach"}}
+    out = backend.start_run({**look, "name": "Beach", "markers": True}, {})
+    assert {k: out[k] for k in ("name", "total", "queued", "done", "finished")} == {"name": "Beach", "total": 2, "queued": 2, "done": 0, "finished": False}
+    backend.work_on("1", {}, settings)
+    backend.finish_queued("2", "failed", {"markers": 0, "tags": 0, "error": "gone"})
+    status = backend.run_status({"run_id": out["run_id"]}, {})
+    assert {k: status[k] for k in ("queued", "done", "failed", "added", "finished")} == {
+        "queued": 0, "done": 1, "failed": 1, "added": {"markers": 1, "tags": 0}, "finished": True}  # fmt: skip
+    assert backend.marker_run("1")["markers"] and backend.cache().execute("SELECT run_id FROM marker_run WHERE scene_id = '1'").fetchone()[0] == out["run_id"]
+    assert [r["name"] for r in backend.runs_view({}, {})["runs"]] == ["Beach"]
+    # A later run over the same scene takes it over; the first still counts it as finished.
+    second = backend.start_run({"ids": ["1"]}, {})
+    assert second["name"] == "1 scene" and backend.run_status({"run_id": out["run_id"]}, {})["done"] == 1
+
+
+def test_a_run_pauses_resumes_cancels_and_undoes(backend, monkeypatch):
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        return acts
+
+    settings = {}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    run = backend.start_run({"ids": ["1", "2"], "markers": True}, {})["run_id"]
+    pending = lambda: sorted(r[0] for r in backend.cache().execute("SELECT scene_id FROM pending"))
+    act = lambda action: backend.run_action({"run_id": run, "action": action}, {})
+    out = act("pause")
+    assert (out["paused"], out["queued"], out["finished"], pending()) == (2, 0, False, [])
+    out = act("resume")
+    assert (out["paused"], out["queued"], pending()) == (0, 2, ["1", "2"])
+    backend.work_on("1", {}, settings)
+    assert len(stash.markers) == 1
+    out = act("cancel")
+    assert (out["done"], out["cancelled"], out["finished"]) == (1, 1, True) and "2" not in pending()  # (the worker loop clears scene 1)
+    out = act("undo")  # takes back exactly what this run added
+    assert out["undone"] == {"markers": 1, "tags": 0} and stash.markers == []
+    with pytest.raises(ValueError):
+        act("explode")
+
+
+def test_the_check_page_changes_moves_and_removes_a_runs_markers(backend, monkeypatch):
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        if 300 <= t < 500:
+            acts[backend.ACTS.index("oral on him")] = 0.95
+        return acts
+
+    settings = {}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    run = backend.start_run({"ids": ["1"], "markers": True}, {})["run_id"]
+    backend.work_on("1", {}, settings)
+    assert backend.run_scene_list({"run_id": run}, {})["scenes"] == [{"scene_id": "1", "markers": 2, "checked": False}]
+    view = backend.check_view({"scene_id": "1"}, {})
+    assert [(m["act"], m["auto"]) for m in view["markers"]] == [("oral on him", True), ("cowgirl", True)]
+    assert ["reverse cowgirl", "Reverse cowgirl"] in view["acts"] and ["handjob", "Handjob"] not in view["acts"]
+    auto = backend.match_tag(stash.tags, [backend.AUTO_TAG])["id"]
+    cowgirl = view["markers"][1]["id"]
+    # Changed to doggy: the viewer's own now (no Auto Seek tag, out of the record), a Doggy marker.
+    view = backend.edit_mark({"scene_id": "1", "marker_id": cowgirl, "act": "doggy style"}, {})
+    m = next(m for m in view["markers"] if m["id"] == cowgirl)
+    assert (m["act"], m["auto"]) == ("doggy style", False)
+    assert auto not in [t["id"] for t in next(x for x in stash.markers if x["id"] == cowgirl)["tags"]]
+    # Moved 5 s earlier, still listed.
+    view = backend.edit_mark({"scene_id": "1", "marker_id": cowgirl, "from": m["from"] - 5}, {})
+    assert next(m for m in view["markers"] if m["id"] == cowgirl)["from"] == m["from"] - 5
+    # Removing Auto Seek's own: taken back like Undo, so it won't come back.
+    blowjob = view["markers"][0]["id"]
+    view = backend.edit_mark({"scene_id": "1", "marker_id": blowjob, "remove": True}, {})
+    assert [m["id"] for m in view["markers"]] == [cowgirl] and backend.marker_run("1")["rejected"]
+    assert backend.check_scene({"scene_id": "1"}, {})["checked"] and backend.check_view({"scene_id": "1"}, {})["checked"]
+    assert backend.run_scene_list({"run_id": run}, {})["scenes"][0]["checked"] is True
 
 
 def test_scenes_page_selection_marks_after_the_scan(backend, monkeypatch):
@@ -1451,10 +1644,11 @@ def test_refresh_replaces_untouched_markers_and_keeps_the_viewers(backend, monke
     backend.work_on("1", {}, settings)
     # The moved marker is the viewer's now: kept, without the Auto Seek tag.
     assert cow in stash.markers and cow["tags"] == []
-    # The untouched missionary marker was replaced; doggy (deleted) wasn't added back.
-    assert miss not in stash.markers and len(stash.markers) == 2
-    new = [m for m in stash.markers if m is not cow][0]
-    assert new["tags"] == [{"id": auto}] and 1520 <= new["seconds"] < 1521
+    # The untouched missionary marker, the same in the new plan, was kept as it
+    # is (Stash keeps its preview); doggy (deleted) wasn't added back.
+    assert miss in stash.markers and len(stash.markers) == 2
+    assert miss["tags"] == [{"id": auto}] and 1520 <= miss["seconds"] < 1521
+    assert "AutoSeekUnmark" not in stash.calls[-12:]
     run = backend.marker_run("1")
     assert run["made_by"] == backend.made_by(settings) and [m[1] for m in run["markers"]] == ["missionary"]
     assert [act for act, _ in run["rejected"]] == ["doggy style"]
@@ -1464,6 +1658,37 @@ def test_refresh_replaces_untouched_markers_and_keeps_the_viewers(backend, monke
     assert stash.markers == [cow]
     monkeypatch.setattr(backend, "MARK_RULES", "m-later")
     assert backend.refresh_task({}, {}) == {"queued": 0}
+
+
+def test_refresh_replaces_a_marker_whose_plan_changed(backend, monkeypatch):
+    # The missionary block moves 60 s later under the new rules: that marker is
+    # replaced, the unchanged cowgirl one stays (same Stash id).
+    late = {"on": False}
+
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        miss_from = 1580 if late["on"] else 1520
+        for act, a, b in (("cowgirl", 905, 1200), ("missionary", miss_from, 1700)):
+            if a <= t < b:
+                acts[backend.ACTS.index(act)] = 0.95
+        return acts
+
+    settings = {"autoMarkers": True}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    backend.work_on("1", {}, settings)
+    cow, miss = sorted(stash.markers, key=lambda m: m["seconds"])
+    late["on"] = True
+    with backend.cache() as c:
+        c.execute("DELETE FROM timeline")  # the new scan sees the later missionary
+    monkeypatch.setattr(backend, "MARK_RULES", "m-next")
+    assert backend.refresh_task({}, {}) == {"queued": 1}
+    backend.work_on("1", {}, settings)
+    # (the fake numbers markers by count, so compare the records themselves)
+    assert any(m is cow for m in stash.markers) and all(m is not miss for m in stash.markers) and len(stash.markers) == 2
+    assert [m["seconds"] for m in sorted(stash.markers, key=lambda m: m["seconds"])][1] >= 1570
 
 
 def test_refresh_keeps_old_markers_until_the_new_scan_is_there(backend, monkeypatch):
@@ -1528,6 +1753,57 @@ def test_breast_worship_is_a_marker_only_when_it_starts_strongly(backend, start,
         frames.append([t, a])
     markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
     assert [(m["act"], m["from"]) for m in markers] == [("breast worship", 300)] * act_marked + [("oral on him", 600)]
+
+
+def test_a_subact_with_its_own_bar_needs_that_score(backend, monkeypatch):
+    # Standing doggy counts only from .7 (a fresh check: 87% right there, 56% between .5 and .7).
+    monkeypatch.setitem(backend.ACT_INFO, "standing doggy", {**backend.ACT_INFO["standing doggy"], "use": "marker"})
+    assert backend.ACT_INFO["standing doggy"]["bar"] == 0.7
+    dg, sd = backend.ACTS.index("doggy style"), backend.ACTS.index("standing doggy")
+    def kind(score):
+        rows = [(float(t), [95 if j == dg else score if j == sd else 1 for j in range(len(backend.ACTS))]) for t in range(600, 900, 10)]
+        marker = {"act": "doggy style", "from": 600, "to": 900, "grid": 600, "lo": None, "doubt": False}
+        assert backend.subact_stretches(rows, "doggy style", 600, 900, 10) == []  # not split out: a second tag (7/15 as its own marker)
+        return backend.split_subacts(rows, marker, 10, 0.8)[0].get("kind")
+    assert kind(65) is None and kind(75) == "standing doggy"
+
+
+@pytest.mark.parametrize(("use", "rc", "spans"), [
+    ("marker", 80, [("cowgirl", 600), ("reverse cowgirl", 700), ("cowgirl", 800)]),
+    ("marker", 20, [("cowgirl", 600)]),
+    ("timeline", 80, [("cowgirl", 600)]),
+])
+def test_a_subact_is_a_marker_of_its_own_inside_its_parents_block(backend, monkeypatch, use, rc, spans):
+    # Reverse cowgirl in the middle of a cowgirl block: its own marker over its
+    # stretch, the cowgirl marker split around it (a timeline-only subact, or
+    # one below its bar, leaves the block whole).
+    monkeypatch.setitem(backend.ACT_INFO, "reverse cowgirl", {**backend.ACT_INFO["reverse cowgirl"], "use": use})
+    cg, r = backend.ACTS.index("cowgirl"), backend.ACTS.index("reverse cowgirl")
+    frames = []
+    for t in range(0, 1800, 10):
+        a = [1] * len(backend.ACTS)
+        a[cg] = 95 if 600 <= t < 900 else 1
+        a[r] = rc if 700 <= t < 800 else 1
+        frames.append([t, a])
+    markers = backend.propose_markers(frames, 1800, 10, {}, 0.8)
+    assert [(m["act"], m["from"]) for m in markers] == spans
+    assert markers[-1]["to"] == 900
+
+
+def test_a_subacts_stretches_close_together_are_one(backend, monkeypatch):
+    # Two weaker frames in the middle (the head dips, she hasn't turned): one
+    # stretch; a single frame at the bar is not enough for a marker.
+    monkeypatch.setitem(backend.ACT_INFO, "reverse cowgirl", {**backend.ACT_INFO["reverse cowgirl"], "use": "marker"})
+    cg, r = backend.ACTS.index("cowgirl"), backend.ACTS.index("reverse cowgirl")
+    def parts(scores):
+        rows = []
+        for n, t in enumerate(range(1000, 1100, 10)):
+            a = [1] * len(backend.ACTS)
+            a[cg], a[r] = 95, scores[n] if n < len(scores) else 1
+            rows.append((float(t), a))
+        return backend.subact_stretches(rows, "cowgirl", 1000, 1100, 10)
+    assert parts([80, 82, 24, 17, 80, 89, 82]) == [("reverse cowgirl", 1000.0, 1070.0)]
+    assert parts([80, 1, 1, 1, 1, 1, 1]) == []
 
 
 def test_worker_hands_over_after_an_update(backend, monkeypatch):

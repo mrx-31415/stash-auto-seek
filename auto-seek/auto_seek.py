@@ -76,7 +76,7 @@ WORKER_LOCK_PATH = os.path.join(DATA_DIR, "worker.lock")
 # RGB bytes in, each with a timeline head that reads a frame together with the
 # frames 10 s either side. Pinned to a commit of
 # https://huggingface.co/mrx-31415/auto-seek.
-HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/168afef2e8c430cc6fdaa4aa5cd5a92e343df5a7/"
+HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/e597e06cb121dbd8a714978c477e801e6f40e576/"
 MODELS = {
     # v2: CLIP ViT-B/32 (LAION-2B) trained on the current hand-checked frames
     # (AUC .785 against .763 for v1), its patch layer kept in float.
@@ -103,15 +103,23 @@ MODELS = {
         "url": HF + "auto-seek-acts-pecb16-v2.onnx",
         "sha256": "e44f5f258275de072ecce09d0d2b59569bbe6fa173b9c1f107c5d4505e706cb7",
         "size": 147503082,
-        "id": "acts-pecb16-v3d",
+        "id": "acts-pecb16-v3g",
         "embedding": 1024,
-        # v3d: the same model with a timeline head retrained so fingering isn't
-        # called during sex or oral on her, nor breast worship while kissing.
+        # v3g: the same model with a timeline head that also tells the subacts
+        # apart (reverse cowgirl, standing doggy, face sitting, ...), trained on
+        # every frame of a subact's stretch so it stays on through it; its class
+        # names come with it, so the outputs are read by name.
         "head": {
-            "path": "models/auto-seek-acts-pecb16-v3d-head.onnx",
-            "url": HF + "auto-seek-acts-pecb16-v3d-head.onnx",
-            "sha256": "26efe3b8e88ee1d096d85139dde61742c0f68220c9d59671e1f4f390a659c260",
-            "size": 4254948,
+            "path": "models/auto-seek-acts-pecb16-v3g-head.onnx",
+            "url": HF + "auto-seek-acts-pecb16-v3g-head.onnx",
+            "sha256": "71a8a579003ed1d43501a755316d1f762552c914b75e55b3107d31cc717dc157",
+            "size": 4263157,
+            "classes": {
+                "path": "models/auto-seek-acts-pecb16-v3g-head.json",
+                "url": HF + "auto-seek-acts-pecb16-v3g-head.json",
+                "sha256": "f606451c09539d5b0e68783cfd0cf439097dbce523101a11ba35d566fd2cbb42",
+                "size": 476,
+            },
         },
     },
     # Experimental: Meta's Perception Encoder PE-Core-L/14 (at 224 px) with its
@@ -138,16 +146,73 @@ MODELS = {
 # The timeline head's neighbours: the frames this far either side (a neighbour
 # outside the scene or blank counts as the frame itself, as in training).
 HEAD_S = 10
-ACTS = (
-    "nothing yet", "kissing", "striptease / tease", "massage / oil", "breast worship",
-    "ass worship", "masturbation / toys", "oral on him", "oral on her", "69", "rimming",
-    "handjob", "fingering", "titjob", "cowgirl", "missionary", "doggy style", "prone bone",
-    "side/spoon", "ballerina", "stand & carry", "pile driving", "scissoring", "facial",
-    "in mouth", "on body", "creampie", "foot play",
+# Every act the plugin knows: (name, label, colour, use). The models' own acts
+# come first, in the order of their outputs; acts only a timeline head scores
+# follow, appended so that a new one never moves the others. A head says which
+# acts its outputs are (its "classes" file); acts it doesn't score read 0, and
+# a lane that never scores isn't shown. Adding an act = one row here (and its
+# class in the head's training); a row may end with {"tags": the Stash tag
+# names its markers use, first found wins, "parent": the act it is a subact
+# of, "bar": a subact's own tag bar instead of SUBACT_BAR}. use:
+#   "marker"    a timeline lane and markers
+#   "timeline"  a lane, no markers (a seed check found most of them wrong;
+#               see the notes at UNMARKED)
+#   "dropped"   scored, but too unreliable to count toward a start or show
+#   "internal"  not something a viewer sees ("nothing yet")
+# The colours: a shade per act within its group's colour, so the lanes and the
+# top-act strip read by group at a glance and neighbouring acts still part.
+MODEL_ACT_TABLE = (
+    ("nothing yet", "Nothing yet", "#8b949e", "internal"),
+    ("kissing", "Kissing", "#ff5fa2", "marker"),
+    ("striptease / tease", "Striptease / tease", "#ff7a59", "marker", {"tags": ["Striptease"]}),
+    ("massage / oil", "Massage / oil", "#fc8ea5", "marker", {"tags": ["Massage", "Oil"]}),
+    ("breast worship", "Breast worship", "#cb348c", "marker", {"tags": ["Tit Worship", "Breast Worship"]}),
+    ("ass worship", "Ass worship", "#a50e54", "marker"),
+    ("masturbation / toys", "Masturbation / toys", "#a3e635", "marker", {"tags": ["Masturbation"]}),
+    ("oral on him", "Blowjob", "#ffb81f", "marker"),
+    ("oral on her", "Eating pussy", "#d68b01", "marker", {"tags": ["Pussy Licking", "Cunnilingus"]}),
+    ("69", "69", "#d9ae21", "marker"),
+    ("rimming", "Rimming", "#8b949e", "dropped"),
+    ("handjob", "Handjob", "#2dd4bf", "timeline"),
+    ("fingering", "Fingering", "#3ee7e2", "timeline", {"tags": ["Pussy Fingering", "Fingering"]}),
+    ("titjob", "Titjob", "#1ba88b", "marker"),
+    ("cowgirl", "Cowgirl", "#0579d0", "marker"),
+    ("missionary", "Missionary", "#5b9dff", "marker"),
+    ("doggy style", "Doggy style", "#90adfb", "marker"),
+    ("prone bone", "Prone bone", "#2150ae", "marker"),
+    ("side/spoon", "Spooning", "#1291e5", "marker", {"tags": ["Side Fuck", "Spooning"]}),
+    ("ballerina", "Ballerina", "#90c0fd", "marker", {"tags": ["Ballerina Position", "Ballerina"]}),
+    ("stand & carry", "Stand & carry", "#465ec3", "marker", {"tags": ["Stand and Carry"]}),
+    ("pile driving", "Pile driver", "#54adfc", "marker", {"tags": ["Pile Driving", "Piledriver"]}),
+    ("scissoring", "Scissoring", "#4e7ade", "marker"),
+    ("facial", "Facial", "#b98cff", "marker"),
+    ("in mouth", "Cum in mouth", "#8568d9", "marker"),
+    ("on body", "Cum on body", "#d79ffe", "marker", {"tags": ["Cum on Body", "Cumshot"]}),
+    ("creampie", "Creampie", "#7640ab", "marker"),
+    ("foot play", "Foot play", "#e04faa", "marker", {"tags": ["Foot Fetish", "Foot Play"]}),
 )  # fmt: skip
-# Acts the model still scores (ACTS follows its outputs) but the plugin leaves
-# out: too unreliable to count toward a start or show on the timeline.
-DROPPED = ("rimming",)
+EXTRA_ACT_TABLE = (
+    ("fingers during sex", "Fingers during sex", "#0e9aa7", "timeline"),
+    ("reverse cowgirl", "Reverse cowgirl", "#2b6cc4", "marker", {"parent": "cowgirl", "tags": ["Reverse Cowgirl"], "split": True}),
+    ("standing doggy", "Standing doggy", "#7d98e6", "marker", {"parent": "doggy style", "tags": ["Standing Doggy Style", "Standing Doggy"], "bar": 0.7}),
+    ("deepthroat", "Deepthroat", "#e89a10", "timeline", {"parent": "oral on him", "tags": ["Deepthroat"]}),
+    ("face fuck", "Face fuck", "#c98a1a", "timeline", {"parent": "oral on him", "tags": ["Face Fuck"]}),
+    ("blowjob with hand", "Blowjob with hand", "#f2c94c", "timeline", {"parent": "oral on him", "tags": ["Blowjob with Hand"]}),
+    ("face sitting", "Face sitting", "#b87503", "marker", {"parent": "oral on her", "tags": ["Face Sitting"], "split": True}),
+    ("self-touch", "Self-touch", "#7cc423", "timeline", {"tags": ["Self-touch"]}),
+)  # fmt: skip
+MODEL_ACTS = tuple(row[0] for row in MODEL_ACT_TABLE)
+EXTRA_ACTS = tuple(row[0] for row in EXTRA_ACT_TABLE)
+ACTS = MODEL_ACTS + EXTRA_ACTS
+ACT_INFO = {row[0]: {"label": row[1], "colour": row[2], "use": row[3], **(row[4] if len(row) > 4 else {})} for row in MODEL_ACT_TABLE + EXTRA_ACT_TABLE}
+# A subact ("parent" in its row) is never a marker of its own: with "marker" as
+# its use, its parent's markers get it as a second tag where it is the likeliest
+# of the parent's subacts and scores at least SUBACT_BAR (as a cum shot gets its
+# kind); with "timeline", it is a lane only.
+SUBACTS = {act: tuple(a for a in ACTS if ACT_INFO[a].get("parent") == act) for act in ACTS}
+SUBACT_BAR = 0.5
+ACT_INDEX = {name: j for j, name in enumerate(ACTS)}
+DROPPED = tuple(act for act in ACTS if ACT_INFO[act]["use"] == "dropped")
 FOREPLAY = ("kissing", "striptease / tease", "massage / oil", "breast worship", "ass worship",
             "masturbation / toys")  # fmt: skip
 POSITIONS = ("cowgirl", "missionary", "doggy style", "prone bone", "side/spoon", "ballerina",
@@ -176,7 +241,7 @@ def stage_of(settings: dict) -> str:
     text = str(settings.get("startStage") or "").strip().lower()
     if text.startswith("acts:"):
         names = {name.strip() for name in text[5:].split(",")}
-        picked = tuple(act for act in ACTS[1:] if act in names and act not in DROPPED)
+        picked = tuple(act for act in MODEL_ACTS[1:] if act in names and act not in DROPPED)  # the start search has no head
         if not picked:
             return DEFAULT_STAGE
         same = next((key for key, acts in STAGES.items() if set(acts) == set(picked)), None)
@@ -354,8 +419,14 @@ def platform_key() -> str | None:
 
 def files_needed() -> tuple[dict, ...]:
     key = platform_key()
-    model = (MODEL, MODEL["head"]) if "head" in MODEL else (MODEL,)
+    model = (MODEL, *head_files(MODEL))
     return (*model, RUNTIMES[key]) if key in RUNTIMES else model
+
+
+def head_files(model: dict) -> tuple[dict, ...]:
+    """A model's timeline head and the file naming its outputs, if it has them."""
+    head = model.get("head")
+    return () if head is None else (head, head["classes"]) if "classes" in head else (head,)
 
 
 LOCK_STALE_SECONDS = 120
@@ -818,6 +889,34 @@ def cache() -> sqlite3.Connection:
             ALTER TABLE marker_run ADD COLUMN rejected TEXT NOT NULL DEFAULT '[]';
             ALTER TABLE marker_queue ADD COLUMN refresh INTEGER NOT NULL DEFAULT 0;
             PRAGMA user_version = 8;
+            """
+        )
+    if version < 9:
+        # Runs: a set of scenes the viewer asked to mark in one go (a Stash
+        # filter or a selection), so their progress is one count and what
+        # each run wrote can be found again (marker_run.run_id).
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS run (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT '{}',
+                markers INTEGER NOT NULL,
+                tags INTEGER NOT NULL,
+                total INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            ALTER TABLE marker_queue ADD COLUMN run_id INTEGER;
+            ALTER TABLE marker_run ADD COLUMN run_id INTEGER;
+            PRAGMA user_version = 9;
+            """
+        )
+    if version < 10:
+        # When the viewer went through a scene's markers on the Check page.
+        connection.executescript(
+            """
+            ALTER TABLE marker_run ADD COLUMN checked_at TEXT;
+            PRAGMA user_version = 10;
             """
         )
     return connection
@@ -1411,7 +1510,7 @@ def scorer(threads: int, download: bool = True) -> ort_api.Session:
             raise ValueError(
                 f"Auto Seek can't run on this server ({sys.platform}, {platform.machine()})"
             )
-        needed = (MODEL, runtime, *((MODEL["head"],) if "head" in MODEL else ()))
+        needed = (MODEL, runtime, *head_files(MODEL))
         if not all(file_ready(entry, verified) for entry in needed):
             if not download:
                 raise FilesMissing(
@@ -1426,7 +1525,7 @@ def scorer(threads: int, download: bool = True) -> ort_api.Session:
         read = time.monotonic()
         _scorer.clear()
         _scorer[key] = ort_api.Session(
-            target_of(runtime), model, threads, len(ACTS), MODEL.get("embedding", 0)
+            target_of(runtime), model, threads, len(MODEL_ACTS), MODEL.get("embedding", 0)
         )
         LOAD_TIMES.update(read=read - started, session=time.monotonic() - read)
     return _scorer[key]
@@ -1438,8 +1537,35 @@ def head_scorer() -> ort_api.Head:
     if key not in _scorer:
         runtime = RUNTIMES[platform_key() or ""]
         with open(target_of(MODEL["head"]), "rb") as source:
-            _scorer[key] = ort_api.Head(target_of(runtime), source.read(), 1, len(ACTS))
+            _scorer[key] = ort_api.Head(target_of(runtime), source.read(), 1, len(head_classes()))
     return _scorer[key]
+
+
+def head_classes() -> tuple[str, ...]:
+    """The acts the chosen model's head outputs, in order: its classes file
+    (written when the head is exported), else the model's own acts."""
+    entry = MODEL.get("head", {}).get("classes")
+    if entry is None:
+        return MODEL_ACTS
+    key = ("classes", entry["path"])
+    if key not in _scorer:
+        classes = tuple(read_json(target_of(entry), {}).get("classes") or ())
+        if classes[: len(MODEL_ACTS)] != MODEL_ACTS:
+            raise ValueError(f"{os.path.basename(entry['path'])} doesn't start with the model's own acts")
+        _scorer[key] = classes
+    return _scorer[key]
+
+
+def all_acts(scores: list[float] | None, names: tuple[str, ...] = MODEL_ACTS) -> list[float] | None:
+    """Scores per ACTS from outputs named `names` (a model's or a head's): an
+    act they don't name reads 0; a name the plugin doesn't know is skipped."""
+    if scores is None:
+        return None
+    out = [0.0] * len(ACTS)
+    for name, value in zip(names, scores, strict=False):
+        if name in ACT_INDEX:
+            out[ACT_INDEX[name]] = value
+    return out
 
 
 def stage_acts(stage: str) -> tuple[str, ...]:
@@ -1513,8 +1639,9 @@ class Frames:
                 features = [t / d, t / 60, d / 3600]
                 if self.embed:
                     _, acts, emb = self.session.score_embedding(pixels, features)
+                    acts = all_acts(list(acts))
                 else:
-                    acts = list(self.session.score(pixels, features)[1])
+                    acts = all_acts(list(self.session.score(pixels, features)[1]))
             if self.embed:
                 self.emb[t] = emb
             if not (again and t in self.acts):
@@ -1624,7 +1751,8 @@ def load_timeline(scene_id: str) -> dict | None:
     return {
         "model": model,
         "duration": duration,
-        "frames": json.loads(frames),
+        # Saved before an act was added: its frames have fewer values; the new acts read 0.
+        "frames": [[t, all_acts(a, ACTS)] for t, a in json.loads(frames)],
         "firsts": json.loads(firsts),
         "state": state,
         "error": error,
@@ -1713,8 +1841,9 @@ def scan_timeline(scene_id: str, server: dict, yields: bool = False) -> dict:
             sides = [centre if side is None else side for side in sides]
             mean = [(a + b + c) / 3 for a, b, c in zip(sides[0], centre, sides[1], strict=True)]
             rows.append((t, centre + mean))
+        names = head_classes()
         for (t, _), acts in zip(rows, head_scorer().scores([x for _, x in rows]), strict=True):
-            headed[t] = acts
+            headed[t] = all_acts(list(acts), names)
 
     try:
         for i in range(0, len(grid), TIMELINE_BATCH):
@@ -1844,11 +1973,13 @@ AUTO_FIELD = "auto_seek_tags"  # the scene custom field naming the scene tags it
 MARK_POSITIONS = ("cowgirl", "missionary", "doggy style", "prone bone", "side/spoon", "ballerina",
                   "stand & carry", "pile driving")  # fmt: skip
 FINISH = ("facial", "in mouth", "on body", "creampie")
-# Acts shown on the timeline but not written as markers, because a seed check
-# found most of their markers wrong: handjob (12 of 16; the model still calls
-# blowjob with her hand on him "handjob") and fingering (23 of 37 even with the
-# acts-pecb16-v3d head: mostly fingers during sex or oral on her).
-UNMARKED = ("handjob", "fingering")
+# Acts shown on the timeline but not written as markers ("timeline" in the act
+# table), because a seed check found most of their markers wrong: handjob (12
+# of 16; the model still calls blowjob with her hand on him "handjob") and
+# fingering (23 of 37 even with the acts-pecb16-v3d head: mostly fingers
+# during sex or oral on her). Fingers during sex is new and not checked as a
+# marker yet.
+UNMARKED = tuple(act for act in ACTS if ACT_INFO[act]["use"] == "timeline")
 # Acts written as markers only when they start strongly: the mean score on the
 # grid frames at the marker's start and 10 and 20 s on. Breast worship: weak
 # starts were mostly her own hands or kissing; with this, 28 of 33 markers on
@@ -1859,6 +1990,14 @@ START_FLOOR = {"breast worship": 0.80}
 # them, scored as the most likely finish; the likeliest kind goes on its
 # markers as a second tag.
 CUMSHOT = "cumshot"
+ACT_INFO[CUMSHOT] = {"label": "Cumshot", "colour": "#b98cff", "use": "marker", "tags": ["Cumshot", "Cum Shot", "Cum"]}  # the four finishes as one
+
+
+def marked_acts() -> list[str]:
+    """The acts a marker can have: those Auto Seek writes markers for (a
+    subact only when it's split out as a marker of its own), cum shot as one."""
+    return [a for a in SHOWN_ACTS if a == CUMSHOT or (ACT_INFO.get(a, {}).get("use") == "marker"
+            and (not ACT_INFO[a].get("parent") or ACT_INFO[a].get("split")))]  # fmt: skip
 FINISH_COLS = tuple(ACTS.index(a) for a in FINISH)
 SHOWN_ACTS = tuple(a for a in ACTS if a not in FINISH) + (CUMSHOT,)
 
@@ -1901,34 +2040,15 @@ FINISH_LEAD_S = 10  # the model calls a finish once cum shows; its marker starts
 SWITCH_COST = 12  # changing position costs as much as a few weak frames
 DENSE = 0.6  # share of a block's grid frames that must show the act (acts other than positions)
 NEAR_S = 30  # a marker of the same tag this close already marks the act
-LABELS = {"oral on him": "Blowjob", "oral on her": "Eating pussy", "side/spoon": "Spooning",
-          "pile driving": "Pile driver", "in mouth": "Cum in mouth", "on body": "Cum on body", CUMSHOT: "Cumshot"}  # fmt: skip
-# The Stash tag an act's markers and scene tag use: the first of these names
-# that a tag has as its name or an alias (any case), else the first, made as
-# a new tag. StashDB's names where the label isn't one.
-STASH_TAGS = {
-    "striptease / tease": ["Striptease"],
-    "massage / oil": ["Massage", "Oil"],
-    "breast worship": ["Tit Worship", "Breast Worship"],
-    "foot play": ["Foot Fetish", "Foot Play"],
-    "masturbation / toys": ["Masturbation"],
-    "oral on her": ["Pussy Licking", "Cunnilingus"],
-    "fingering": ["Pussy Fingering", "Fingering"],
-    "side/spoon": ["Side Fuck", "Spooning"],
-    "ballerina": ["Ballerina Position", "Ballerina"],
-    "stand & carry": ["Stand and Carry"],
-    "pile driving": ["Pile Driving", "Piledriver"],
-    "on body": ["Cum on Body", "Cumshot"],
-    CUMSHOT: ["Cumshot", "Cum Shot", "Cum"],
-}
-
-
 def act_label(act: str) -> str:
-    return LABELS.get(act) or act[:1].upper() + act[1:]
+    return ACT_INFO.get(act, {}).get("label") or act[:1].upper() + act[1:]
 
 
+# The Stash tag an act's markers and scene tag use: the first of its "tags" (or
+# its label) that a tag has as its name or an alias (any case), else the first,
+# made as a new tag. StashDB's names where the label isn't one.
 def tag_names(act: str) -> list[str]:
-    return STASH_TAGS.get(act) or [act_label(act)]
+    return list(ACT_INFO.get(act, {}).get("tags") or [act_label(act)])
 
 
 def match_tag(tags: list[dict], names: list[str]) -> dict | None:
@@ -2037,7 +2157,7 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
     found = act_blocks(rows, duration, spacing, threshold)
     markers = []
     for act, a, b, *fallback in found:
-        if act in UNMARKED:
+        if act in UNMARKED or ACT_INFO.get(act, {}).get("parent"):
             continue
         b = min(b, duration)
         sure = [t for t, s in rows if a <= t < b and act_score(act, s) / 100 >= threshold]
@@ -2050,7 +2170,7 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
         marker = {"act": act, "from": start, "to": b, "grid": grid, "lo": lo, "doubt": False}
         if act == CUMSHOT:
             marker.update({"from": max(0.0, start - FINISH_LEAD_S), "kind": finish_kind(rows, a, b)})
-        markers.append(marker)
+        markers += split_subacts(rows, marker, spacing, threshold)
     # A finish mid-scene with another near the end: the late one is the likelier
     # (hold set: wrong finishes 10 -> 8, the user's scenes 6 -> 1), so the early
     # one waits for a tick in Add markers.
@@ -2061,6 +2181,76 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
                 m["doubt"] = True
     markers.sort(key=lambda m: (m["from"], m["to"]))
     return markers
+
+
+SUBACT_MIN_FRAMES = 2  # grid frames at a subact's bar (a one-frame gap bridged) before it gets a marker of its own
+SPLIT_MIN_S = 30  # a parent piece left shorter than this by a split goes
+SUBACT_JOIN_S = 30  # a subact's stretches this close together are one
+
+
+def subact_stretches(rows: list, act: str, a: float, b: float, spacing: float) -> list:
+    """Inside a block of `act`, the stretches where one of its marked
+    subacts holds: (subact, from, to), on grid frames only (frames the
+    start search added have no subact scores)."""
+    kids = [k for k in SUBACTS.get(act, ()) if ACT_INFO[k]["use"] == "marker" and ACT_INFO[k].get("split")]
+    grid = [(t, s) for t, s in rows if a <= t < b and abs(t / spacing - round(t / spacing)) < 1e-6]
+    if not kids or not grid:
+        return []
+    best = []  # per grid frame: the subact at its bar with the highest score, or None
+    for t, s in grid:
+        on = [(s[ACT_INDEX[k]], k) for k in kids if s[ACT_INDEX[k]] >= ACT_INFO[k].get("bar", SUBACT_BAR) * 100]
+        best.append(max(on)[1] if on else None)
+    out, i = [], 0
+    while i < len(grid):
+        kid = best[i]
+        if kid is None:
+            i += 1
+            continue
+        j, hits = i, 1
+        while j + 1 < len(grid) and (best[j + 1] == kid or (j + 2 < len(grid) and best[j + 2] == kid and best[j + 1] is None)):
+            j += 1
+            hits += best[j] == kid
+        if hits >= SUBACT_MIN_FRAMES:
+            start, end = grid[i][0], min(b, grid[j][0] + spacing)
+            if out and out[-1][0] == kid and start - out[-1][2] <= SUBACT_JOIN_S:
+                start = out.pop()[1]  # the same subact again soon after: one stretch
+            out.append((kid, start, end))
+        i = j + 1
+    return out
+
+
+def split_subacts(rows: list, marker: dict, spacing: float, threshold: float) -> list:
+    """A parent act's marker with its subacts' stretches as markers of their
+    own, the parent's marker split around them (pieces under SPLIT_MIN_S go)."""
+    parts = subact_stretches(rows, marker["act"], marker["from"], marker["to"], spacing)
+    if not parts:
+        return [tag_subact(rows, marker)]
+    out, at = [], marker["from"]
+    for kid, a, b in parts:
+        if a - at >= SPLIT_MIN_S:
+            out.append({**marker, "from": at, "to": a} if at == marker["from"] else
+                       {"act": marker["act"], "from": at, "to": a, "grid": at, "lo": None, "doubt": False})
+        out.append({"act": kid, "from": a, "to": b, "grid": a, "lo": None, "doubt": False})
+        at = b
+    if marker["to"] - at >= SPLIT_MIN_S:
+        later = [t for t, s in rows if at <= t < marker["to"] and act_score(marker["act"], s) / 100 >= threshold]
+        start = later[0] if later else at
+        out.append({"act": marker["act"], "from": start, "to": marker["to"], "grid": start, "lo": None, "doubt": False})
+    return [tag_subact(rows, m) for m in out]
+
+
+def tag_subact(rows: list, marker: dict) -> dict:
+    """A parent act's marker with a subact that isn't split out (its "split"
+    off: standing doggy, as a marker of its own 7/15 right, as a tag 3/3) as
+    its kind, a second tag: when its mean score over the marker reaches its bar."""
+    act, a, b = marker["act"], marker["from"], marker["to"]
+    kids = [k for k in SUBACTS.get(act, ()) if ACT_INFO[k]["use"] == "marker" and not ACT_INFO[k].get("split")]
+    inside = [s for t, s in rows if a <= t < b]
+    if not kids or not inside:
+        return marker
+    mean = {k: sum(s[ACT_INDEX[k]] for s in inside) / len(inside) / 100 for k in kids}
+    best = max(kids, key=mean.get)
+    return {**marker, "kind": best} if mean[best] >= ACT_INFO[best].get("bar", SUBACT_BAR) else marker
 
 
 def start_strength(rows: list, act: str, start: float) -> float:
@@ -2185,7 +2375,7 @@ def scene_proposal(scene_id: str, server: dict, settings: dict, narrow: bool = T
             "scene_tags": [t["name"] for t in scene["tags"]], "run": marker_run(scene_id)}  # fmt: skip
 
 
-MARK_RULES = "m7"  # m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
+MARK_RULES = "m9"  # m9: reverse cowgirl and face sitting are markers of their own over their stretch (standing doggy stays a second tag), their parent's marker split around it; m8: reverse cowgirl, standing doggy and face sitting markers (the subact a second tag on its parent's marker); m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
 
 
 def made_by(settings: dict) -> str:
@@ -2220,9 +2410,12 @@ def empty_run() -> dict:
 
 def save_run(scene_id: str, run: dict) -> None:
     with contextlib.closing(cache()) as connection, connection:
+        # An upsert, not a replace: the run and checked columns stay.
         connection.execute(
-            "INSERT OR REPLACE INTO marker_run (scene_id, markers, tags, markers_at, tags_at, undone_at, made_by, rejected) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO marker_run (scene_id, markers, tags, markers_at, tags_at, undone_at, made_by, rejected) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(scene_id) DO UPDATE SET markers = excluded.markers, tags = excluded.tags, "
+            "markers_at = excluded.markers_at, tags_at = excluded.tags_at, undone_at = excluded.undone_at, made_by = excluded.made_by, "
+            "rejected = excluded.rejected",
             (scene_id, json.dumps(run["markers"]), json.dumps(run["tags"]), run["markers_at"], run["tags_at"],
              run["undone_at"], run["made_by"], json.dumps(run["rejected"])),
         )  # fmt: skip
@@ -2347,7 +2540,7 @@ def add_marks(scene_id: str, server: dict, markers: list, acts: list, did_marker
         ends = True
         for m in markers:
             primary = tag_id(tag_for(tags, m["act"])["name"])
-            extra = [tag_id(tag_for(tags, m["kind"])["name"])] if m.get("kind") in FINISH else []
+            extra = [tag_id(tag_for(tags, m["kind"])["name"])] if m.get("kind") in (*FINISH, *SUBACTS.get(m["act"], ())) else []
             entry = {"scene_id": scene_id, "title": "", "seconds": float(m["from"]), "primary_tag_id": primary,
                      "tag_ids": [auto] + [t for t in extra if t != primary]}  # fmt: skip
             try:
@@ -2409,22 +2602,49 @@ def not_rejected(markers: list, rejected: list) -> list:
     return [m for m in markers if not any(act == m["act"] and abs(at - m["from"]) <= NEAR_S for act, at in rejected)]
 
 
-def clear_for_refresh(scene_id: str, server: dict, markers: bool, tags: bool) -> dict:
+def clear_for_refresh(scene_id: str, server: dict, markers: bool, tags: bool, plan: list | None = None) -> dict:
     """Before re-marking a scene: delete Auto Seek's untouched markers (if
     `markers`) and scene tags (if `tags`); edited markers become the
-    viewer's own, deleted ones count as taken back."""
+    viewer's own, deleted ones count as taken back. Markers the new `plan`
+    has unchanged (act, start, end and kind) stay as they are, so Stash
+    keeps their previews; the re-marking sees them as there already."""
     run = marker_run(scene_id) or empty_run()
     if markers:
         untouched, edited, missing, auto = check_marks(scene_id, server, run)
-        drop_markers(server, untouched)
+        kept = unchanged_marks(scene_id, server, untouched, plan or [])
+        drop_markers(server, [m for m in untouched if m[0] not in kept])
         release_edited(server, edited, auto)
         run["rejected"] += [[m[1], m[2]] for m in missing]
-        run["markers"], run["markers_at"] = [], None
+        run["markers"] = [m for m in untouched if m[0] in kept]
+        run["markers_at"] = None
     if tags:
         drop_tags(scene_id, server, run["tags"])
         run["tags"], run["tags_at"] = [], None
     save_run(scene_id, run)
     return run
+
+
+KEEP_S = 0.5  # a refreshed marker this close in start and end to the old one is the same marker
+
+
+def unchanged_marks(scene_id: str, server: dict, recs: list, plan: list) -> set:
+    """Of Auto Seek's untouched marker records, the ids of those the new plan
+    has again: same act, start and end within KEEP_S, and the same kind tag."""
+    if not recs or not plan:
+        return set()
+    tags = mark_context(scene_id, server)["findTags"]["tags"]
+    auto = match_tag(tags, [AUTO_TAG])
+    kept: set = set()
+    for rec in recs:
+        extra = sorted(t for t in (rec[5] if len(rec) > 5 else []) if not auto or t != auto["id"])
+        for m in plan:
+            kind = match_tag(tags, tag_names(m["kind"])) if m.get("kind") else None
+            if (m["act"] == rec[1] and abs(float(m["from"]) - rec[2]) <= KEEP_S
+                    and (len(rec) < 4 or rec[3] is None or abs(float(m["to"]) - rec[3]) <= KEEP_S)
+                    and extra == ([kind["id"]] if kind else [])):  # fmt: skip
+                kept.add(rec[0])
+                break
+    return kept
 
 
 def only_tag_ok(settings: dict, scene_tags: list[str]) -> bool:
@@ -2447,6 +2667,11 @@ def finish_queued(scene_id: str, state: str, result: dict) -> None:
         connection.execute(
             "UPDATE marker_queue SET state = ?, result = ? WHERE scene_id = ?", (state, json.dumps(result), scene_id)
         )
+        if result.get("markers") or result.get("tags"):  # what this scene got came from its run
+            connection.execute(
+                "UPDATE marker_run SET run_id = (SELECT run_id FROM marker_queue WHERE scene_id = ?) WHERE scene_id = ?",
+                (scene_id, scene_id),
+            )
 
 
 def auto_marks(scene_id: str, server: dict, settings: dict, markers: bool = False, tags: bool = False) -> dict:
@@ -2468,8 +2693,8 @@ def auto_marks(scene_id: str, server: dict, settings: dict, markers: bool = Fals
     result = {"markers": 0, "tags": 0}
     try:
         # A refresh clears the older markers only once the new scan is there.
-        if refresh and (want_m or want_t) and marker_plan(scene_id, server, settings, narrow=want_m) is not None:
-            run = clear_for_refresh(scene_id, server, want_m, want_t)
+        if refresh and (want_m or want_t) and (plan := marker_plan(scene_id, server, settings, narrow=want_m)) is not None:
+            run = clear_for_refresh(scene_id, server, want_m, want_t, [m for m in plan["markers"] if not m["doubt"]])
         if want_m or want_t:
             proposal = scene_proposal(scene_id, server, settings, narrow=want_m)
             if proposal is None:
@@ -2510,7 +2735,8 @@ def save_marks(args: dict, server: dict) -> dict:
     markers = []
     for m in args.get("markers") or []:
         if m.get("act") in SHOWN_ACTS and 0 <= float(m["from"]) < float(m["to"]):
-            kind = {"kind": m["kind"]} if m["act"] == CUMSHOT and m.get("kind") in FINISH else {}
+            kinds = FINISH if m["act"] == CUMSHOT else SUBACTS.get(m["act"], ())
+            kind = {"kind": m["kind"]} if m.get("kind") in kinds else {}
             markers.append({"act": m["act"], "from": float(m["from"]), "to": float(m["to"]), **kind})
     acts = [a for a in args.get("tags") or [] if a in ACTS or a == CUMSHOT]
     return add_marks(scene_id, server, markers, acts, bool(markers), bool(acts), made_by(settings_now(server)))
@@ -2548,6 +2774,229 @@ def bulk_marks(args: dict, server: dict) -> dict:
         )
     start_worker(server)
     return bulk_status({"ids": ids}, server)
+
+
+FIND_IDS = "query AutoSeekFilter($f: SceneFilterType, $ff: FindFilterType) { findScenes(scene_filter: $f, filter: $ff) { count scenes { id } } }"
+
+
+def run_scenes(args: dict, server: dict) -> list[str]:
+    """The scenes a run is about: the listed `ids`, or every scene a Stash
+    scene filter matches (`scene_filter` as the Scenes page builds it, with
+    its search text `q`), in the list's order."""
+    if args.get("ids") is not None:
+        return list(dict.fromkeys(str(int(i)) for i in args["ids"]))
+    find = {"per_page": -1}
+    if args.get("q"):
+        find["q"] = str(args["q"])
+    for key in ("sort", "direction"):
+        if args.get(key):
+            find[key] = args[key]
+    data = stash_query(server, FIND_IDS, {"f": args.get("scene_filter") or {}, "ff": find})
+    return list(dict.fromkeys(s["id"] for s in data["findScenes"]["scenes"]))
+
+
+def filter_check(args: dict, server: dict) -> dict:
+    """Op "filter_check": what a run over a filter (or selection) would do:
+    how many scenes, how many scanned already and how many marked before."""
+    return bulk_check({"ids": run_scenes(args, server)}, server)
+
+
+def start_run(args: dict, server: dict) -> dict:
+    """Op "start_run": queue a filter's (or selection's) scenes as one run
+    for the background worker, which scans any not scanned yet and marks them."""
+    ids = run_scenes(args, server)
+    markers, tags = bool(args.get("markers", True)), bool(args.get("tags", False))
+    if not ids:
+        raise ValueError("No scenes match")
+    if not timeline_on(settings_now(server)):
+        raise ValueError('Markers come from the whole-scene scan, which is off ("Don\'t scan whole scenes")')
+    source = {k: args[k] for k in ("scene_filter", "q", "sort", "direction") if args.get(k)} if args.get("ids") is None else {"ids": len(ids)}
+    name = str(args.get("name") or "").strip()[:120] or f"{len(ids)} scene{'' if len(ids) == 1 else 's'}"
+    with contextlib.closing(cache()) as connection, connection:
+        run_id = connection.execute(
+            "INSERT INTO run (name, source, markers, tags, total, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (name, json.dumps(source), int(markers), int(tags), len(ids), now()),
+        ).lastrowid
+        connection.executemany(
+            "INSERT OR REPLACE INTO marker_queue (scene_id, markers, tags, added_at, state, result, run_id) VALUES (?, ?, ?, ?, 'queued', NULL, ?)",
+            [(i, int(markers), int(tags), now(), run_id) for i in ids],
+        )
+        connection.executemany(
+            "INSERT INTO pending (scene_id, added_at, priority) VALUES (?, ?, 1) "
+            "ON CONFLICT(scene_id) DO UPDATE SET priority = max(priority, 1)",
+            [(i, now()) for i in ids],
+        )
+    start_worker(server)
+    return run_status({"run_id": run_id}, server)
+
+
+def run_status(args: dict, server: dict) -> dict:
+    """Op "run_status": one run's progress, counted in the database (not per
+    scene): queued / done / failed scenes and the markers and tags added."""
+    run_id = int(args["run_id"])
+    with contextlib.closing(cache()) as connection:
+        row = connection.execute("SELECT id, name, markers, tags, total, created_at FROM run WHERE id = ?", (run_id,)).fetchone()
+        if row is None:
+            raise ValueError(f"No run {run_id}")
+        rows = connection.execute("SELECT state, result FROM marker_queue WHERE run_id = ?", (run_id,)).fetchall()
+        marked, checked = connection.execute(
+            "SELECT count(*), count(checked_at) FROM marker_run WHERE run_id = ?", (run_id,)
+        ).fetchone()
+    count = {"queued": 0, "done": 0, "failed": 0, "paused": 0, "cancelled": 0}
+    added = {"markers": 0, "tags": 0}
+    for state, result in rows:
+        count[state] = count.get(state, 0) + 1
+        if result:
+            out = json.loads(result)
+            added = {k: added[k] + int(out.get(k) or 0) for k in added}
+    # Scenes a later run took over count as finished here.
+    moved = max(0, row[4] - len(rows))
+    return {"run_id": row[0], "name": row[1], "markers": bool(row[2]), "tags": bool(row[3]), "total": row[4], "created_at": row[5],
+            "queued": count["queued"], "done": count["done"] + moved, "failed": count["failed"], "paused": count["paused"],
+            "cancelled": count["cancelled"], "added": added, "finished": count["queued"] == 0 and count["paused"] == 0,
+            "marked": marked, "checked": checked}  # fmt: skip
+
+
+def run_action(args: dict, server: dict) -> dict:
+    """Op "run_action": pause, resume, cancel or undo one run. Pause and
+    cancel take its waiting scenes off the worker's list (a paused run keeps
+    them for Resume); undo also takes back what the run added, as Undo does
+    on a scene: markers edited since stay as the viewer's."""
+    run_id, action = int(args["run_id"]), args.get("action")
+    if action not in ("pause", "resume", "cancel", "undo"):
+        raise ValueError(f"unknown run action: {action!r}")
+    with contextlib.closing(cache()) as connection, connection:
+        if action == "resume":
+            ids = [r[0] for r in connection.execute("SELECT scene_id FROM marker_queue WHERE run_id = ? AND state = 'paused'", (run_id,))]
+            connection.execute("UPDATE marker_queue SET state = 'queued' WHERE run_id = ? AND state = 'paused'", (run_id,))
+            connection.executemany(
+                "INSERT INTO pending (scene_id, added_at, priority) VALUES (?, ?, 1) "
+                "ON CONFLICT(scene_id) DO UPDATE SET priority = max(priority, 1)",
+                [(i, now()) for i in ids],
+            )
+        else:
+            waiting = ("queued",) if action == "pause" else ("queued", "paused")
+            marks = ",".join("?" * len(waiting))
+            ids = [r[0] for r in connection.execute(
+                f"SELECT scene_id FROM marker_queue WHERE run_id = ? AND state IN ({marks})", (run_id, *waiting))]  # fmt: skip
+            connection.execute(
+                f"UPDATE marker_queue SET state = ? WHERE run_id = ? AND state IN ({marks})",
+                ("paused" if action == "pause" else "cancelled", run_id, *waiting),
+            )
+            for i in range(0, len(ids), 500):
+                part = ids[i : i + 500]
+                connection.execute(f"DELETE FROM pending WHERE scene_id IN ({','.join('?' * len(part))})", part)
+        marked = [r[0] for r in connection.execute("SELECT scene_id FROM marker_run WHERE run_id = ?", (run_id,))] if action == "undo" else []
+    if action == "resume":
+        start_worker(server)
+    undone = {"markers": 0, "tags": 0}
+    for scene_id in marked:
+        out = undo_marks(scene_id, server)
+        undone = {k: undone[k] + out[k] for k in undone}
+    return {**run_status({"run_id": run_id}, server), "undone": undone}
+
+
+def run_scene_list(args: dict, server: dict) -> dict:
+    """Op "run_scenes": the scenes a run added markers or tags to, in the
+    order it did, each with how many markers it has and whether the viewer
+    checked it on the Check page."""
+    with contextlib.closing(cache()) as connection:
+        rows = connection.execute(
+            "SELECT r.scene_id, r.markers, r.checked_at FROM marker_run r LEFT JOIN marker_queue q ON q.scene_id = r.scene_id "
+            "WHERE r.run_id = ? ORDER BY q.rowid", (int(args["run_id"]),),
+        ).fetchall()  # fmt: skip
+    return {"scenes": [{"scene_id": s, "markers": len(json.loads(m or "[]")), "checked": bool(c)} for s, m, c in rows]}
+
+
+def act_of_tag(name: str) -> str | None:
+    """The act whose marker tag this is (its name, any case), if any."""
+    name = (name or "").strip().lower()
+    return next((act for act in marked_acts() if name in (n.lower() for n in tag_names(act))), None)
+
+
+def check_view(args: dict, server: dict) -> dict:
+    """Op "check_markers": a scene's markers for the Check page, Auto Seek's
+    (still as it wrote them) and the viewer's, with the acts a marker can be
+    changed to."""
+    scene_id = str(int(args["scene_id"]))
+    context = mark_context(scene_id, server)
+    names = {t["id"]: t["name"] for t in context["findTags"]["tags"]}
+    run = marker_run(scene_id) or empty_run()
+    try:
+        live = stash_query(server, MARKS_QUERY % "end_seconds", {"id": scene_id})["findScene"]["scene_markers"]
+    except ValueError as error:
+        if "end_seconds" not in str(error):
+            raise
+        live = stash_query(server, MARKS_QUERY % "", {"id": scene_id})["findScene"]["scene_markers"]
+    untouched = {rec[0] for rec in check_marks(scene_id, server, run)[0]} if run["markers"] else set()
+    markers = []
+    for m in sorted(live, key=lambda m: float(m["seconds"])):
+        tag = names.get(m["primary_tag"]["id"], "")
+        markers.append({"id": m["id"], "from": float(m["seconds"]), "to": m.get("end_seconds"), "tag": tag,
+                        "act": act_of_tag(tag), "auto": m["id"] in untouched})  # fmt: skip
+    return {"scene_id": scene_id, "markers": markers, "checked": bool(scene_checked(scene_id)),
+            "acts": [[act, act_label(act)] for act in marked_acts()]}
+
+
+def scene_checked(scene_id: str) -> str | None:
+    with contextlib.closing(cache()) as connection:
+        row = connection.execute("SELECT checked_at FROM marker_run WHERE scene_id = ?", (scene_id,)).fetchone()
+    return row[0] if row else None
+
+
+def edit_mark(args: dict, server: dict) -> dict:
+    """Op "edit_marker": change one marker's act and/or start, or remove it.
+    An Auto Seek marker changed here becomes the viewer's own (it loses the
+    Auto Seek tag and leaves the record, as an edit in Stash would); one
+    removed here is taken back as Undo does, so it isn't added again."""
+    scene_id, marker_id = str(int(args["scene_id"])), str(args["marker_id"])
+    run = marker_run(scene_id) or empty_run()
+    rec = next((r for r in run["markers"] if r[0] == marker_id), None)
+    if args.get("remove"):
+        if rec is not None:
+            undo_marks(scene_id, server, [marker_id])
+        else:
+            stash_query(server, "mutation AutoSeekUnmark($id: ID!) { sceneMarkerDestroy(id: $id) }", {"id": marker_id})
+        return check_view({"scene_id": scene_id}, server)
+    context = mark_context(scene_id, server)
+    tags = context["findTags"]["tags"]
+    live = next((m for m in context["findScene"]["scene_markers"] if m["id"] == marker_id), None)
+    if live is None:
+        raise ValueError("That marker is gone")
+    auto = match_tag(tags, [AUTO_TAG])
+    change = {"id": marker_id, "tag_ids": [t["id"] for t in live.get("tags") or [] if not auto or t["id"] != auto["id"]]}
+    if args.get("act"):
+        if args["act"] not in marked_acts():
+            raise ValueError(f"unknown act: {args['act']!r}")
+        found = match_tag(tags, tag_names(args["act"]))
+        change["primary_tag_id"] = found["id"] if found else stash_query(
+            server, "mutation AutoSeekTag($name: String!) { tagCreate(input: { name: $name }) { id } }", {"name": tag_names(args["act"])[0]}
+        )["tagCreate"]["id"]
+        change["tag_ids"] = [t for t in change["tag_ids"] if t != change["primary_tag_id"]]
+    if args.get("from") is not None:
+        change["seconds"] = max(0.0, float(args["from"]))
+    stash_query(server, "mutation AutoSeekKeep($input: SceneMarkerUpdateInput!) { sceneMarkerUpdate(input: $input) { id } }", {"input": change})
+    if rec is not None:
+        run["markers"] = [r for r in run["markers"] if r[0] != marker_id]
+        save_run(scene_id, run)
+    return check_view({"scene_id": scene_id}, server)
+
+
+def check_scene(args: dict, server: dict) -> dict:
+    """Op "check_scene": the viewer went through this scene (or, checked
+    false, wants to again)."""
+    scene_id = str(int(args["scene_id"]))
+    with contextlib.closing(cache()) as connection, connection:
+        connection.execute("INSERT OR IGNORE INTO marker_run (scene_id) VALUES (?)", (scene_id,))
+        connection.execute("UPDATE marker_run SET checked_at = ? WHERE scene_id = ?", (now() if args.get("checked", True) else None, scene_id))
+    return {"scene_id": scene_id, "checked": args.get("checked", True) is not False}
+
+
+def runs_view(args: dict, server: dict) -> dict:
+    """Op "runs": the latest runs, newest first, each with its progress."""
+    with contextlib.closing(cache()) as connection:
+        ids = [r[0] for r in connection.execute("SELECT id FROM run ORDER BY id DESC LIMIT ?", (int(args.get("limit") or 20),))]
+    return {"runs": [run_status({"run_id": i}, server) for i in ids]}
 
 
 def bulk_check(args: dict, server: dict) -> dict:
@@ -3209,6 +3658,7 @@ def timeline_view(args: dict, server: dict) -> dict:
         "spacing": timeline_spacing(settings),
         "threshold": TIMELINE["threshold"],
         "acts": list(SHOWN_ACTS),  # the four finishes as one cum shot
+        "grid_only": list(EXTRA_ACTS),  # only the timeline head scores these: frames between grid points don't have them
         "frames": frames,
         "firsts": firsts,
         "extra": extra,  # [act, from, to]: blocks the fallback found
@@ -3299,6 +3749,15 @@ OPERATIONS = {
     "bulk_markers": bulk_marks,
     "bulk_status": bulk_status,
     "bulk_check": bulk_check,
+    "filter_check": filter_check,
+    "start_run": start_run,
+    "run_status": run_status,
+    "runs": runs_view,
+    "run_action": run_action,
+    "run_scenes": run_scene_list,
+    "check_markers": check_view,
+    "edit_marker": edit_mark,
+    "check_scene": check_scene,
     "markers_task": markers_task,
     "refresh_markers_task": refresh_task,
     "remove_markers_task": remove_task,
@@ -3322,7 +3781,10 @@ def main() -> None:
         handler = OPERATIONS.get(args.get("op"))
         if handler is None:
             raise ValueError(f"unknown operation: {args.get('op')!r}")
-        reply = {"output": handler(args, request.get("server_connection") or {})}
+        output = handler(args, request.get("server_connection") or {})
+        if isinstance(output, dict):
+            output = {**output, "act_info": {act: {"label": v["label"], "colour": v["colour"]} for act, v in ACT_INFO.items()}}
+        reply = {"output": output}
     except Exception as error:
         reply = {"error": str(error)}
     sys.stdout.write(json.dumps(reply))
