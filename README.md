@@ -5,7 +5,7 @@
 <p align="center"><strong>Stop scrubbing. Skip to the part you want.</strong></p>
 
 Auto Seek is a [Stash](https://github.com/stashapp/stash) plugin that reads each scene
-with a small image model on your Stash server and does two things with what it sees:
+with a small image model on your Stash server and does three things with what it sees:
 
 - **Finds where the action starts** and takes you there: tap **Skip intro** on the
   player, or let it skip on its own. You choose what counts as the start, from kissing
@@ -13,6 +13,8 @@ with a small image model on your Stash server and does two things with what it s
   scene for good.
 - **Maps every act across the scene** on a timeline under the player: one lane per
   act, a tap to jump to any of them, and zoom down to single frames.
+- **Marks the acts for you** as Stash markers and scene tags, scene by scene after
+  you've checked them, or across many scenes at once.
 
 It works in a few seconds when you open a scene, or ahead of time in the background if
 you like, and no frames leave your server.

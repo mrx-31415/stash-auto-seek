@@ -147,6 +147,47 @@ The scan looks at one frame every 10 seconds by default, so a 30-minute scene is
 about 180 frames. **Timeline detail** changes the spacing; **Don't scan whole
 scenes** turns the scan and the panel off and finds only the start.
 
+## Markers and scene tags
+
+Once a scene is scanned, Auto Seek can turn its acts into Stash markers, so they show
+in Stash's own marker list, the markers wall and marker filters, across your whole
+library.
+
+- **Add markers…** in the Acts panel's header lists a marker where each act starts,
+  narrowed to the second, ticked as an automatic run would add them. Untick any that
+  are wrong, slide over a picture to look through the marker, or tap it to play from
+  there, then save. Each marker gets the act's tag and the **Auto Seek** tag. Acts
+  that are already marked show as such, and markers Auto Seek added earlier have a ×
+  to remove them. **Undo** takes back what you just added.
+- **Tag scene…** next to it offers a scene tag for each act the scene clearly has,
+  with a bar for how much of the scene it fills. Tags added this way are listed in
+  the scene's `auto_seek_tags` field, so they can be told apart from your own.
+- A finish (cumshot) shows as one marker, with the likeliest kind as a second tag,
+  starting about 10 seconds before it shows.
+
+### Without asking
+
+- **Add markers after a scan** adds the markers when a whole-scene scan ends: a
+  scene you open, a new scene or the *Find start points* task. **Tag scenes after a
+  scan** adds the scene tags too. **Only scenes tagged** limits both to scenes with a
+  tag you choose.
+- If you're on the scene when it happens, the markers drop onto the seek bar and a
+  note says what was added, with **Review** (the list above) and **Undo**.
+- A scene gets its markers once: markers you delete aren't added again. A marker you
+  edit (move, rename or retag) becomes yours and loses the Auto Seek tag.
+
+### Many scenes at once
+
+- On the **Scenes** page, select scenes and open the ⋯ menu: **Auto Seek: add
+  markers…** adds markers, scene tags or both to them (scenes without a
+  whole-scene scan get one first, a few minutes each in the background), and **Auto Seek:
+  remove its markers** takes Auto Seek's markers off them again.
+- **Settings → Tasks** has **Add markers to scanned scenes** (every scanned scene
+  that hasn't had them yet), **Refresh Auto Seek markers** (rescans scenes marked by
+  an older model or older rules and replaces their markers, keeping the old ones
+  until the new scan is done) and **Remove Auto Seek markers** (every marker and
+  scene tag Auto Seek added). Markers you edited or deleted are left as they are.
+
 ## Background work
 
 - **Settings → Tasks → Find start points** analyses every scene without a start
@@ -177,6 +218,9 @@ a background scan pauses for it and continues afterwards.
 | Lead-in (seconds) | Jump this many seconds before the detected start. Default 3. |
 | Hide the Skip intro button | Hide the button on the picture and in the control bar. The scan chart and *Skip automatically* still work. |
 | Hide the scan chart | Don't draw the scored frames above the seek bar. |
+| Add markers after a scan | Add a marker where each act starts when a whole-scene scan ends. See [Markers and scene tags](#markers-and-scene-tags). |
+| Tag scenes after a scan | Also add a scene tag for each act with a marker. |
+| Only scenes tagged | Limit the two settings above, and the *Add markers to scanned scenes* task, to scenes with this tag. Empty means every scene. |
 | Don't analyse new scenes | Only analyse scenes when opened or when you run the task. |
 | CPU threads per analysis | Threads the image model may use. Default 2. |
 | Don't download the model | Never download the model or runtime. Auto Seek then stays unavailable. |
