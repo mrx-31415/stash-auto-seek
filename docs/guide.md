@@ -162,6 +162,9 @@ library.
 - **Tag scene…** next to it offers a scene tag for each act the scene clearly has,
   with a bar for how much of the scene it fills. Tags added this way are listed in
   the scene's `auto_seek_tags` field, so they can be told apart from your own.
+- Reverse cowgirl and face sitting get markers of their own where they hold
+  inside a cowgirl block, which is split around them. Handjob and fingering show on
+  the timeline but get no markers: they were wrong too often.
 - A finish (cumshot) shows as one marker, with the likeliest kind as a second tag,
   starting about 10 seconds before it shows.
 
@@ -181,12 +184,29 @@ library.
 - On the **Scenes** page, select scenes and open the ⋯ menu: **Auto Seek: add
   markers…** adds markers, scene tags or both to them (scenes without a
   whole-scene scan get one first, a few minutes each in the background), and **Auto Seek:
-  remove its markers** takes Auto Seek's markers off them again.
+  remove its markers** takes Auto Seek's markers off them again. **Auto Seek: add
+  markers to this filter…** does the same for every scene the list's filter and
+  search match, not only the page shown.
 - **Settings → Tasks** has **Add markers to scanned scenes** (every scanned scene
   that hasn't had them yet), **Refresh Auto Seek markers** (rescans scenes marked by
   an older model or older rules and replaces their markers, keeping the old ones
   until the new scan is done) and **Remove Auto Seek markers** (every marker and
   scene tag Auto Seek added). Markers you edited or deleted are left as they are.
+
+### Runs and checking them
+
+Marking from the Scenes page runs in the background as a *run*, named after the
+list's search. **Auto Seek: runs** in the ⋯ menu (or the link on a run's sheet)
+opens the **Runs** page: each run with its progress, the markers and tags it added
+and any scenes it couldn't scan, and **Pause**, **Resume**, **Cancel** and **Undo
+run**, which takes back exactly what that run added.
+
+**Check markers** on a run goes through the scenes it marked, one at a time: the
+player, a strip of the scene's markers, and each marker with play, its act (a
+dropdown), its start (5 seconds earlier or later, or where the player is) and
+remove. **Looks good · next scene** (or **J**) marks the scene checked and moves on;
+the Runs page shows how many are checked. A marker you change here becomes yours,
+as an edit in Stash would, and one you remove isn't added again.
 
 ## Background work
 
