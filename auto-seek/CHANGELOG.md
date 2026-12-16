@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.6.0...auto-seek-v0.7.0) (2026-12-16)
+
+
+### Features
+
+* add runs with a Check page, whole-filter marking and subact markers ([#51](https://github.com/mrx-31415/stash-auto-seek/issues/51)) ([b731ac1](https://github.com/mrx-31415/stash-auto-seek/commit/b731ac16d3a60485767d03351a59c910990c69b8))
+
 ## [0.6.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.5.0...auto-seek-v0.6.0) (2026-12-16)
 
 
