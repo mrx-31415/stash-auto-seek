@@ -402,6 +402,21 @@
     return found ? found[2] : from;
   }
 
+  // A seen-here strip's lit stretches, [from, to): grid frames at or above
+  // the tag's bar, a frame's stretch running to the next grid point.
+  function seenRuns(answer, j) {
+    const seen = answer.seen;
+    const spacing = answer.spacing || 10;
+    const runs = [];
+    for (const [time, scores] of seen.frames) {
+      if (scores[j] == null || scores[j] < seen.bars[j]) continue;
+      const last = runs[runs.length - 1];
+      if (last && time - last[1] <= spacing * 0.5 + 0.01) last[1] = time + spacing;
+      else runs.push([time, time + spacing]);
+    }
+    return runs;
+  }
+
   // ── end pure helpers ───────────────────────────────────────────────────
 
   async function graphql(query, variables) {
@@ -1789,8 +1804,8 @@
       `<p class="auto-seek-mk-note">A tag for each act the scene clearly has; the bar is how much of the scene it fills. Tags added here are named in the scene's ${AUTO_FIELD} field.</p>` +
       '<div class="auto-seek-mk-chips">' + tags.map((tag, k) =>
         `<label class="auto-seek-mk-chip${tag.has ? " is-has" : ""}" style="--as-c:${actColour(tag.act)};--as-i:${Math.min(k, 14)}">` +
-        `<input type="checkbox" data-t="${k}"${tag.has ? " disabled" : " checked"}><span><b>${escapeHtml(tag.tag.name)}</b>` +
-        `${tag.tag.id ? "" : ' <span class="auto-seek-mk-new">new tag</span>'}<small>${tag.has ? "on the scene" : spanText(tag.cover)}</small>` +
+        `<input type="checkbox" data-t="${k}"${tag.has ? " disabled" : tag.maybe ? "" : " checked"}><span><b>${escapeHtml(tag.tag.name)}</b>` +
+        `${tag.tag.id ? "" : ' <span class="auto-seek-mk-new">new tag</span>'}<small>${tag.has ? "on the scene" : tag.scene ? `${tag.maybe ? "maybe" : "seen in the scene"} · ${Math.round((tag.score || 0) * 100)}%` : spanText(tag.cover)}</small>` +
         `<span class="auto-seek-mk-cover"><i style="--as-w:${Math.max(4, Math.min(100, 100 * Math.sqrt(tag.cover / duration))).toFixed(1)}%"></i></span></span></label>`).join("") + "</div>" +
       '<div class="auto-seek-mk-stamps"><span>On this scene</span></div>' +
       '<div class="auto-seek-mk-foot"><button type="button" class="auto-seek-mk-save"><span class="auto-seek-mk-fill"></span><span class="auto-seek-mk-label"></span></button>' +
@@ -2245,6 +2260,21 @@
       const name = event.target.closest(".auto-seek-tl-name");
       const lane = event.target.closest(".auto-seek-tl-lane");
       let time = null;
+      const seenRow = name?.closest(".auto-seek-tl-row.is-seen");
+      if (seenRow) {
+        const stops = seenRow.dataset.seenStops.split(",").map(Number);
+        const stop = nextStop(stops, timeOf(view));
+        if (!stop) return;
+        const before = timeOf(view);
+        seekPlayer(view, stop.time);
+        view.userSeeked = true;
+        if (view.video.paused && !view.keepPaused) playVideo(view).catch(() => {});
+        followZoom(view, stop.time);
+        glidePlayhead(view, stop.time);
+        toast(view, `${seenRow.dataset.seen} seen${stops.length > 1 ? ` ${stop.index + 1}/${stops.length}` : ""} · ${formatTime(stop.time)}${stop.wrapped && stops.length > 1 ? " (back to the first)" : ""}`,
+          () => setTime(view, before));
+        return;
+      }
       if (name) {
         const act = name.closest(".auto-seek-tl-row").dataset.act;
         const stops = stopsOf(view, act);
@@ -2611,6 +2641,24 @@
       if (view.pinch || panel.classList.contains("is-panning")) { hide(); return; }
       const box = lane.getBoundingClientRect();
       const time = laneTime(view, lane, event.clientX);
+      if (lane.dataset.seen) {
+        const near = nearestFrame(view, time);
+        if (!near) { hide(); return; }
+        text.textContent = `${lane.dataset.seen} · ${formatTime(near[0])}`;
+        others.innerHTML = "";
+        placeLine(view, cross, near[0]);
+        const body = peek.parentElement.getBoundingClientRect();
+        const [from, to] = zoomOf(view);
+        const x = box.left - body.left + (box.width * (near[0] - from)) / (to - from);
+        peek.style.left = `${Math.min(Math.max(x, 85), body.width - 85)}px`;
+        peek.style.top = `${box.top - body.top}px`;
+        peek.hidden = false;
+        peek.dataset.time = String(near[0]);
+        const sprite = await sceneSprite(view.id);
+        const cue = sprite && spriteCue(sprite.cues, near[0]);
+        if (peek.dataset.time === String(near[0])) showImage(image, cue ? { url: sprite.sprite, cue } : null);
+        return;
+      }
       const j = view.timelineActs?.indexOf(lane.dataset.act) ?? -1;
       const near = nearestFrame(view, time); // nothing the scan line hasn't revealed yet
       if (!near || j < 0) { hide(); return; }
@@ -3312,6 +3360,30 @@
     return kinds.reduce((best, k) => (!best || gap(k) < gap(best) ? k : best), null)?.kind || null;
   }
 
+  // "Seen here" strips under the acts: one row per worn item (or POV) the
+  // model saw, lit where it saw it. Only lit parts mean something: the model
+  // misses many frames where it is there, so dark is never "not there".
+  const SEEN_COLOUR = "#a78bfa";
+
+  function seenHtml(answer, duration) {
+    const seen = answer.seen;
+    if (!seen || seen.state !== "done" || !(duration > 0)) return "";
+    const x = (time) => ((1000 * Math.min(time, duration)) / duration).toFixed(1);
+    const rows = seen.tags.map((tag, j) => ({ tag, runs: seenRuns(answer, j) })).filter((row) => row.runs.length);
+    if (!rows.length) return "";
+    return '<p class="auto-seek-tl-seen-head">Seen here <span>· lit where the model saw it; elsewhere it may still be there</span></p>' +
+      rows.map(({ tag, runs }) => {
+        const label = escapeHtml(tag);
+        const stops = runs.map(([from]) => from);
+        return `<div class="auto-seek-tl-row is-seen" data-seen="${label}" data-seen-stops="${stops.join(",")}" style="--as-c:${SEEN_COLOUR}">` +
+          `<button type="button" class="auto-seek-tl-name" title="Tap to step through where it's seen">` +
+          `<span class="auto-seek-tl-label">${label}</span><span class="auto-seek-tl-first">${formatTime(stops[0])}</span></button>` +
+          `<div class="auto-seek-tl-lane is-seen" data-seen="${label}"><div class="auto-seek-tl-track"><svg viewBox="0 0 1000 10" preserveAspectRatio="none" aria-hidden="true">` +
+          runs.map(([from, to]) => `<rect class="seen" x="${x(from)}" y="1" width="${Math.max(1.5, (1000 * (Math.min(to, duration) - from)) / duration).toFixed(1)}" height="8"/>`).join("") +
+          "</svg></div></div></div>";
+      }).join("");
+  }
+
   function paintTimeline(view, answer) {
     const panel = ensureTimeline(view);
     if (!panel) return;
@@ -3360,8 +3432,9 @@
           nameButton(label, sure ? row.first : row.peakAt, sure, row.peak, stops.length,
             row.name === "cumshot" && kinds.length ? `Cum shot, most likely ${view.finishKinds.map((k) => actLabel(k.kind).toLowerCase()).join(", then ")}. ` : "") +
           `<div class="auto-seek-tl-lane" data-act="${row.name}"><div class="auto-seek-tl-track">${laneSvg(row.points, duration, answer.threshold ?? 0.8, answer.spacing || 10, extraRuns(view, row.name))}${mark}</div></div></div>`;
-      }).join("");
+      }).join("") + seenHtml(answer, duration);
     }
+    view.seenState = answer.seen?.state || null;
     paintChapters(view, view.timelineFrames);
     placeLine(view, panel.querySelector(".auto-seek-tl-scanline"), null);
     emit(view, "rows");
@@ -3389,13 +3462,14 @@
         }
         // Done, but Auto Seek is about to add markers: wait for them
         // without painting the timeline again.
-        const shown = answer.state === "done" && view.timelineAnswer?.state === "done" && !view.tl;
+        const shown = answer.state === "done" && view.timelineAnswer?.state === "done" && !view.tl &&
+          (answer.seen?.state || null) === (view.seenState || null);
         if (!shown) {
           if (answer.state === "scanning" || view.tl) followScan(view, answer);
           else paintTimeline(view, answer);
         }
         if (answer.marking) { view.sawMarking = true; showMarking(view, true); }
-        if (answer.state === "failed" || (answer.state === "done" && !answer.marking)) {
+        if (answer.state === "failed" || (answer.state === "done" && !answer.marking && answer.seen?.state !== "pending")) {
           if (view.sawMarking) { view.sawMarking = false; celebrateMarks(view, answer.marks); }
           break;
         }

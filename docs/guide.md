@@ -100,9 +100,9 @@ you marked with the flag stay.
 
 | Model | |
 |---|---|
-| **Fast** (default, ViT-B/32, 120 MB) | The quickest. |
-| **Accurate** (PE-Core ViT-B/16, 150 MB) | Tells acts apart more reliably and finds starts more accurately, most of all where sex positions begin. It reads each frame with the frames 10 s either side, so the timeline is steadier too. About four times as long per frame. |
-| **Large** (SO400M, 0.5 GB, *experimental*) | More reliable than Accurate, but about five times as long per frame again. |
+| **Fast** (default, CLIP ViT-B/32, 115 MB) | The quickest. Writes 18 of the scene tags and lights 11 *Seen here* rows. |
+| **Accurate** (PE-Core ViT-B/16, 150 MB) | Tells acts apart more reliably and finds starts more accurately, most of all where sex positions begin. It reads each frame with the frames 10 s either side, so the timeline is steadier too. About four times as long per frame. Writes all 22 scene tags and lights 13 *Seen here* rows. |
+| **Large** (PE-Core ViT-L/14, 420 MB, *experimental*) | More reliable than Accurate, but about four times as long per frame again. Writes 20 scene tags and lights 11 *Seen here* rows. |
 
 Only the chosen model is downloaded, and switching works the start points out again.
 
@@ -135,6 +135,12 @@ runs, with an amber line and a thumbnail showing how far it has got.
   frame scanned, with a dashed line at the threshold, a ruler shows the time, and from
   five minutes or less a row of Stash's preview frames opens above the lanes. Tap a
   frame to play from there.
+- **Seen here**, under the act lanes, lights up where the model sees clothing
+  (stockings, heels, a bra, a uniform…) or a POV shot. Tap a name to step through
+  where it's seen. Only the lit parts mean something: an item can still be there
+  where its row is dark, as the model misses it on many frames. Places get no row,
+  since a scene usually stays in one room. Scenes scanned before this was added
+  catch up in the background the first time you open them, which takes a few minutes.
 - Tap **Acts** in the header to fold the panel away; it stays folded on other scenes
   until you open it again.
 
@@ -160,7 +166,10 @@ library.
   that are already marked show as such, and markers Auto Seek added earlier have a ×
   to remove them. **Undo** takes back what you just added.
 - **Tag scene…** next to it offers a scene tag for each act the scene clearly has,
-  with a bar for how much of the scene it fills. Tags added this way are listed in
+  with a bar for how much of the scene it fills. Below those come tags for what the
+  scene shows beyond the acts: where it's set (bedroom, kitchen, office, outdoors…),
+  what's worn (stockings, heels, a skirt, a uniform…) and POV. Tags the model is sure
+  of are ticked, and ones it's half sure of are offered unticked. Tags added this way are listed in
   the scene's `auto_seek_tags` field, so they can be told apart from your own.
 - Reverse cowgirl and face sitting get markers of their own where they hold
   inside a cowgirl block, which is split around them. Handjob and fingering show on
@@ -172,7 +181,8 @@ library.
 
 - **Add markers after a scan** adds the markers when a whole-scene scan ends: a
   scene you open, a new scene or the *Find start points* task. **Tag scenes after a
-  scan** adds the scene tags too. **Only scenes tagged** limits both to scenes with a
+  scan** adds the scene tags too (the acts', and the places and clothes the model
+  is sure of). **Only scenes tagged** limits both to scenes with a
   tag you choose.
 - If you're on the scene when it happens, the markers drop onto the seek bar and a
   note says what was added, with **Review** (the list above) and **Undo**.
@@ -231,7 +241,7 @@ a background scan pauses for it and continues afterwards.
 | Setting | What it does |
 |---|---|
 | Start at | What counts as the start; see [Choose what counts as the start](#choose-what-counts-as-the-start). Default *Oral, hands or sex*. |
-| Model | *Fast* (the default) or *Accurate*, about four times slower per frame. |
+| Model | *Fast* (the default) or *Accurate*, about four times slower per frame. *Use the large model* picks *Large*, about four times slower again. |
 | Don't scan whole scenes | Find only the start; no act timeline. |
 | Timeline detail (seconds) | Seconds between the frames the whole-scene scan looks at, 2–120. Default 10. |
 | Skip automatically | Jump to the start when a scene starts playing from the beginning. Off by default. |
@@ -239,7 +249,7 @@ a background scan pauses for it and continues afterwards.
 | Hide the Skip intro button | Hide the button on the picture and in the control bar. The scan chart and *Skip automatically* still work. |
 | Hide the scan chart | Don't draw the scored frames above the seek bar. |
 | Add markers after a scan | Add a marker where each act starts when a whole-scene scan ends. See [Markers and scene tags](#markers-and-scene-tags). |
-| Tag scenes after a scan | Also add a scene tag for each act with a marker. |
+| Tag scenes after a scan | Also add a scene tag for each act with a marker, and the place, clothing and POV tags the model is sure of. |
 | Only scenes tagged | Limit the two settings above, and the *Add markers to scanned scenes* task, to scenes with this tag. Empty means every scene. |
 | Don't analyse new scenes | Only analyse scenes when opened or when you run the task. |
 | CPU threads per analysis | Threads the image model may use. Default 2. |
@@ -258,6 +268,13 @@ the stretch between, then halves the gap a few times to land within seconds.
 The whole-scene scan then scores frames at the timeline spacing from start to end and
 keeps every act's score per frame. Where an act first clearly shows is narrowed down
 the same way, to within a few seconds.
+
+Each model also tags the whole scene. It reads 16 frames from four parts of the
+scene: before the action, the undressing, the action itself and the whole scene. A
+scene tag is only written if it passed a hand check on scenes from studios the
+model never saw in training (at least 4 in 5 right). The *Seen here* rows score each
+frame the whole-scene scan already looked at, so they need no extra pass over the
+video.
 
 Frames are cut by Stash's own ffmpeg straight into the model's input format and
 scored on the server through ONNX Runtime. Results are kept per scene in the
