@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.7.0...auto-seek-v0.8.0) (2026-12-22)
+
+
+### Features
+
+* tag places, clothes and POV, and show where items are seen ([#53](https://github.com/mrx-31415/stash-auto-seek/issues/53)) ([52bc3e2](https://github.com/mrx-31415/stash-auto-seek/commit/52bc3e2980e6bfd7dfc68f7498d7c39a200a1a67))
+
 ## [0.7.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.6.0...auto-seek-v0.7.0) (2026-12-16)
 
 
