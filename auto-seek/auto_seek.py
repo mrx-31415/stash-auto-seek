@@ -76,22 +76,57 @@ WORKER_LOCK_PATH = os.path.join(DATA_DIR, "worker.lock")
 # RGB bytes in, each with a timeline head that reads a frame together with the
 # frames 10 s either side. Pinned to a commit of
 # https://huggingface.co/mrx-31415/auto-seek.
-HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/e597e06cb121dbd8a714978c477e801e6f40e576/"
+HF = "https://huggingface.co/mrx-31415/auto-seek/resolve/0bf40de679030db9b2033bd75ad2816f8a61837d/"
 MODELS = {
     # v2: CLIP ViT-B/32 (LAION-2B) trained on the current hand-checked frames
     # (AUC .785 against .763 for v1), its patch layer kept in float.
     "fast": {
-        "path": "models/auto-seek-acts-b32-v2.onnx",
-        "url": HF + "auto-seek-acts-b32-v2.onnx",
-        "sha256": "5a084eafb08f6213bd7ac0127337209b6dd992fc5ff9a6f08cc198152047ad41",
-        "size": 119177596,
-        "id": "acts-b32-v2",
+        "path": "models/auto-seek-acts-b32-jtf.onnx",
+        "url": HF + "auto-seek-acts-b32-jtf.onnx",
+        "sha256": "d61a92f67e44346c30f059fb8e09409fb0c3dcd2dc5c7df68198ff39c9ecb125",
+        "size": 113276548,
+        "id": "acts-b32-jtf",
+        # JTF: retrained on acts and scene tags together, as the accurate
+        # model; it writes only the scene tags that passed its own check.
+        # "Seen here" strips: the same tags read on single timeline frames
+        # (not greyed), a layer of its own; only the tags that passed a hand
+        # check of the frames it lights have a bar.
+        "strip": {
+            "path": "models/auto-seek-strip-b32-jtf.onnx",
+            "url": HF + "auto-seek-strip-b32-jtf.onnx",
+            "sha256": "6cc5cdc5b27aa6dc330867f42a0d2c259eab1cd80336abe609fba0c0c6f6a5a7",
+            "size": 140340,
+            "classes": {
+                "path": "models/auto-seek-strip-b32-jtf.json",
+                "url": HF + "auto-seek-strip-b32-jtf.json",
+                "sha256": "951242b2d545eb3a4d2580ae68a86176cd728dec41583595f16062af1143f4fc",
+                "size": 1452,
+            },
+        },
+        "scene": {
+            "path": "models/auto-seek-scene-b32-jtf.onnx",
+            "url": HF + "auto-seek-scene-b32-jtf.onnx",
+            "sha256": "829e86405ee33693eeae7c042a21b758c5afa2e39093617427c16dc9a7e7490e",
+            "size": 140848,
+            "classes": {
+                "path": "models/auto-seek-scene-b32-jtf.json",
+                "url": HF + "auto-seek-scene-b32-jtf.json",
+                "sha256": "e733093f054d9adcf1c3eb2daab1daaef907674234d9ea9cfd30d1497bdbbd16",
+                "size": 1818,
+            },
+        },
         "embedding": 512,
         "head": {
-            "path": "models/auto-seek-acts-b32-v2-head.onnx",
-            "url": HF + "auto-seek-acts-b32-v2-head.onnx",
-            "sha256": "7dbed95970dbc06f43846301b3f2458ef8f4656aaf22f2f90b4b0646cd4c1041",
-            "size": 2157796,
+            "path": "models/auto-seek-acts-b32-jtf-head.onnx",
+            "url": HF + "auto-seek-acts-b32-jtf-head.onnx",
+            "sha256": "474fd5c1f214f3bb39541f63aa93eab96f7f86d75560550d85f210ea0ea30340",
+            "size": 2166005,
+            "classes": {
+                "path": "models/auto-seek-acts-b32-jtf-head.json",
+                "url": HF + "auto-seek-acts-b32-jtf-head.json",
+                "sha256": "f606451c09539d5b0e68783cfd0cf439097dbce523101a11ba35d566fd2cbb42",
+                "size": 476,
+            },
         },
     },
     # v5: Meta's Perception Encoder (PE-Core-B/16), the same tuning, retrained
@@ -99,24 +134,57 @@ MODELS = {
     # finish means cum is visible (not the build-up). Fewer handjob calls during
     # blowjobs and fewer early finishes; as many starts found.
     "accurate": {
-        "path": "models/auto-seek-acts-pecb16-v2.onnx",
-        "url": HF + "auto-seek-acts-pecb16-v2.onnx",
-        "sha256": "e44f5f258275de072ecce09d0d2b59569bbe6fa173b9c1f107c5d4505e706cb7",
+        "path": "models/auto-seek-acts-pecb16-jt2.onnx",
+        "url": HF + "auto-seek-acts-pecb16-jt2.onnx",
+        "sha256": "efdab113531439ceb7ace57bc9cd03a01e323737d6c91d5081a90fbb9ec3bf3b",
         "size": 147503082,
-        "id": "acts-pecb16-v3g",
+        "id": "acts-pecb16-jt2",
+        # JT2: the backbone was retrained on acts and scene tags together.
+        # Scene tags (places, clothes, POV) from 16 frames of the scene, each
+        # scored on its own and combined (a smooth maximum); the frames'
+        # top and bottom strips greyed out as in training, so studio logos
+        # don't count. Its json names the tags and the score each needs;
+        # only tags that passed a random check have one.
+        # "Seen here" strips: the same tags read on single timeline frames
+        # (not greyed), a layer of its own; only the tags that passed a hand
+        # check of the frames it lights have a bar.
+        "strip": {
+            "path": "models/auto-seek-strip-pecb16-jt2.onnx",
+            "url": HF + "auto-seek-strip-pecb16-jt2.onnx",
+            "sha256": "204044ac041e5f078ba9a44f6969b6151b708a3b2c24ce9dc193e230b933d432",
+            "size": 279604,
+            "classes": {
+                "path": "models/auto-seek-strip-pecb16-jt2.json",
+                "url": HF + "auto-seek-strip-pecb16-jt2.json",
+                "sha256": "db455bdcb682a7db376a2b66c1dc8be8e7b444c2325a91a157abc468a5eb3be2",
+                "size": 1513,
+            },
+        },
+        "scene": {
+            "path": "models/auto-seek-scene-pecb16-jt2.onnx",
+            "url": HF + "auto-seek-scene-pecb16-jt2.onnx",
+            "sha256": "551c2ef49df673101c1a86a7cd18e7b9dd0cc7caf84694f7a2cf54313cf57af6",
+            "size": 280113,
+            "classes": {
+                "path": "models/auto-seek-scene-pecb16-jt2.json",
+                "url": HF + "auto-seek-scene-pecb16-jt2.json",
+                "sha256": "7c9bfb563d7761a9696768906588da8f06a0fb4ed64650a2b50ca835e29af559",
+                "size": 1942,
+            },
+        },
         "embedding": 1024,
         # v3g: the same model with a timeline head that also tells the subacts
         # apart (reverse cowgirl, standing doggy, face sitting, ...), trained on
         # every frame of a subact's stretch so it stays on through it; its class
         # names come with it, so the outputs are read by name.
         "head": {
-            "path": "models/auto-seek-acts-pecb16-v3g-head.onnx",
-            "url": HF + "auto-seek-acts-pecb16-v3g-head.onnx",
-            "sha256": "71a8a579003ed1d43501a755316d1f762552c914b75e55b3107d31cc717dc157",
+            "path": "models/auto-seek-acts-pecb16-jt2-head.onnx",
+            "url": HF + "auto-seek-acts-pecb16-jt2-head.onnx",
+            "sha256": "9f2245ef73d2426c04f2c8bc9bb90583dcf6d6cb0ab466c5383305a9dd9ae454",
             "size": 4263157,
             "classes": {
-                "path": "models/auto-seek-acts-pecb16-v3g-head.json",
-                "url": HF + "auto-seek-acts-pecb16-v3g-head.json",
+                "path": "models/auto-seek-acts-pecb16-jt2-head.json",
+                "url": HF + "auto-seek-acts-pecb16-jt2-head.json",
                 "sha256": "f606451c09539d5b0e68783cfd0cf439097dbce523101a11ba35d566fd2cbb42",
                 "size": 476,
             },
@@ -129,17 +197,52 @@ MODELS = {
     # Still about four times as long per frame as the accurate model.
     # The MatMuls int8 distorts most stay in float.
     "large": {
-        "path": "models/auto-seek-acts-pecl14-v1.onnx",
-        "url": HF + "auto-seek-acts-pecl14-v1.onnx",
-        "sha256": "57abfbc742dc475b340f8a52251cc8369f16cf99d53a7152cb5e526defd39271",
-        "size": 399577917,
-        "id": "acts-pecl14-v1",
+        "path": "models/auto-seek-acts-pecl14-jtl.onnx",
+        "url": HF + "auto-seek-acts-pecl14-jtl.onnx",
+        "sha256": "31a4ee47dbb299c14c0384d9c3390cbc548403fe028517f7e90f91fbf040e39a",
+        "size": 412155513,
+        "id": "acts-pecl14-jtl",
+        # JTL: retrained on acts and scene tags together, as the accurate
+        # model; it writes only the scene tags that passed its own check.
+        # "Seen here" strips: the same tags read on single timeline frames
+        # (not greyed), a layer of its own; only the tags that passed a hand
+        # check of the frames it lights have a bar.
+        "strip": {
+            "path": "models/auto-seek-strip-pecl14-jtl.onnx",
+            "url": HF + "auto-seek-strip-pecl14-jtl.onnx",
+            "sha256": "f5d7d7301d8e9b904b5f97d954cf96a50ffdd9fe7e748fba3f72c5ab00e20423",
+            "size": 279604,
+            "classes": {
+                "path": "models/auto-seek-strip-pecl14-jtl.json",
+                "url": HF + "auto-seek-strip-pecl14-jtl.json",
+                "sha256": "7826716c8156f3c3a07a844d72fe4f209e9e1333b4e2b08d985bff3b96eb3ac1",
+                "size": 1451,
+            },
+        },
+        "scene": {
+            "path": "models/auto-seek-scene-pecl14-jtl.onnx",
+            "url": HF + "auto-seek-scene-pecl14-jtl.onnx",
+            "sha256": "fbad4b8c41d90a3de3c05ddf82d61e20113a023829c0a4a2ead805811ce16820",
+            "size": 280113,
+            "classes": {
+                "path": "models/auto-seek-scene-pecl14-jtl.json",
+                "url": HF + "auto-seek-scene-pecl14-jtl.json",
+                "sha256": "938c61363d5efc4c88b8c84d76863aeecf0b517f0e9d600a3e7bb46d71da39c2",
+                "size": 1886,
+            },
+        },
         "embedding": 1024,
         "head": {
-            "path": "models/auto-seek-acts-pecl14-v1-head.onnx",
-            "url": HF + "auto-seek-acts-pecl14-v1-head.onnx",
-            "sha256": "779416c6f515b15020d3451c7ffdb18edf6583f47f927111863b61daccc0baf2",
-            "size": 4254948,
+            "path": "models/auto-seek-acts-pecl14-jtl-head.onnx",
+            "url": HF + "auto-seek-acts-pecl14-jtl-head.onnx",
+            "sha256": "ad8d5e1db13b50ccaf428a801f93d830de4b1562251511203341dd1e22de7217",
+            "size": 4263157,
+            "classes": {
+                "path": "models/auto-seek-acts-pecl14-jtl-head.json",
+                "url": HF + "auto-seek-acts-pecl14-jtl-head.json",
+                "sha256": "f606451c09539d5b0e68783cfd0cf439097dbce523101a11ba35d566fd2cbb42",
+                "size": 476,
+            },
         },
     },
 }
@@ -424,9 +527,14 @@ def files_needed() -> tuple[dict, ...]:
 
 
 def head_files(model: dict) -> tuple[dict, ...]:
-    """A model's timeline head and the file naming its outputs, if it has them."""
-    head = model.get("head")
-    return () if head is None else (head, head["classes"]) if "classes" in head else (head,)
+    """A model's timeline head, scene-tag head and seen-here strip layer,
+    with the files naming their outputs, as far as it has them."""
+    out: tuple[dict, ...] = ()
+    for key in ("head", "scene", "strip"):
+        part = model.get(key)
+        if part is not None:
+            out += (part, part["classes"]) if "classes" in part else (part,)
+    return out
 
 
 LOCK_STALE_SECONDS = 120
@@ -919,6 +1027,37 @@ def cache() -> sqlite3.Connection:
             PRAGMA user_version = 10;
             """
         )
+    if version < 11:
+        # Scene-tag scores per scene and the scene head that gave them.
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS scene_score (
+                scene_id TEXT PRIMARY KEY,
+                model TEXT NOT NULL,
+                first_s REAL,
+                scores TEXT NOT NULL,
+                computed_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 11;
+            """
+        )
+    if version < 12:
+        # "Seen here" strips: per timeline grid frame, the strip layer's
+        # score (percent) for each tag it shows (state: 0 partly done,
+        # 1 done, 2 failed).
+        connection.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS strip (
+                scene_id TEXT PRIMARY KEY,
+                model TEXT NOT NULL,
+                frames TEXT NOT NULL DEFAULT '[]',
+                state INTEGER NOT NULL DEFAULT 0,
+                error TEXT,
+                updated_at TEXT NOT NULL
+            );
+            PRAGMA user_version = 12;
+            """
+        )
     return connection
 
 
@@ -1220,6 +1359,14 @@ def frame_preview(args: dict, server: dict) -> dict:
                 return {"time": time_s, "jpeg": base64.b64encode(image.read()).decode()}
         except OSError:
             return {"time": time_s, "jpeg": None}
+
+
+def masked(pixels: bytes, mask: dict) -> bytes:
+    """A 224 x 224 RGB frame with its top and bottom rows in the fill colour."""
+    row = 224 * 3
+    fill = bytes(mask["fill"]) * 224
+    top, bottom = int(mask["top"]), int(mask["bottom"])
+    return fill * top + pixels[top * row : (224 - bottom) * row] + fill * bottom
 
 
 def blank(pixels: bytes) -> bool:
@@ -1541,6 +1688,261 @@ def head_scorer() -> ort_api.Head:
     return _scorer[key]
 
 
+SCENE_WINDOWS = ("settings", "pov", "undress", "before")
+SCENE_FRAMES = 4  # frames per window, at the same places as in the head's training
+SCENE_POSITIONS = (0.125, 0.375, 0.625, 0.875)  # where in a window, unless the head's json says
+
+
+def scene_windows(duration: float, first: float | None) -> dict:
+    """The four parts of a scene the scene head reads (as in its training):
+    the action (settings), the whole scene (POV), the undressing around the
+    first act, and before it. `first`: when the first act starts."""
+    d = duration
+    if first is not None and first >= 40:
+        return {"settings": (first, d - 5), "pov": (10, d - 5), "undress": (0.5 * first, min(d - 5, first + 120)),
+                "before": (max(10, 0.05 * first), 0.9 * first)}  # fmt: skip
+    return {"settings": (0.15 * d, d - 5), "pov": (10, d - 5), "undress": (0.05 * d, 0.25 * d), "before": (10, 0.15 * d)}
+
+
+def scene_times(duration: float, first: float | None) -> dict:
+    windows = scene_windows(duration, first)
+    at = scene_info().get("positions") or SCENE_POSITIONS
+    return {w: [round(lo + (hi - lo) * k, 2) for k in at] for w, (lo, hi) in windows.items()}
+
+
+def scene_info() -> dict:
+    """The chosen model's scene head's json: its outputs' tags and the bars."""
+    entry = MODEL.get("scene", {}).get("classes")
+    return read_json(target_of(entry), {}) if entry else {}
+
+
+def scene_scorer() -> ort_api.Head:
+    key = ("scene", MODEL["scene"]["path"])
+    if key not in _scorer:
+        runtime = RUNTIMES[platform_key() or ""]
+        with open(target_of(MODEL["scene"]), "rb") as source:
+            _scorer[key] = ort_api.Head(target_of(runtime), source.read(), 1, len(scene_info()["tags"]))
+    return _scorer[key]
+
+
+def scene_first(row: dict) -> float | None:
+    """When a scanned scene's first act starts: its earliest act start."""
+    starts = [float(t) for act, t in (row.get("firsts") or {}).items() if t is not None and act in ACT_INFO]
+    return min(starts) if starts else None
+
+
+def scene_features(frames: "Frames", duration: float, first: float | None) -> list[float]:
+    """The scene head's input: each window's mean embedding, in order; or,
+    for a head that reads frames, the 16 frames' embeddings in order (a
+    blank grab takes the nearest good frame's place)."""
+    times = scene_times(duration, first)
+    frames.score([t for w in SCENE_WINDOWS for t in times[w]])
+    if scene_info().get("input") == "frames":
+        order = [t for w in SCENE_WINDOWS for t in times[w]]
+        good = [t for t in order if frames.emb.get(t) is not None]
+        if not good:
+            raise ValueError("no frame to read scene tags from")
+        return [v for t in order for v in frames.emb[min(good, key=lambda g: abs(g - t))]]
+    out: list[float] = []
+    for w in SCENE_WINDOWS:
+        got = [frames.emb[t] for t in times[w] if frames.emb.get(t) is not None]
+        width = len(got[0]) if got else MODEL.get("embedding", 0)
+        out += [sum(e[i] for e in got) / len(got) for i in range(width)] if got else [0.0] * width
+    return out
+
+
+def scene_scores(scene_id: str, server: dict, settings: dict) -> dict | None:
+    """A scanned scene's scene-tag scores ({tag: 0..1}), worked out once per
+    scene head from 16 frames of its own (the timeline isn't touched)."""
+    if "scene" not in MODEL:
+        return None
+    row = load_timeline(scene_id)
+    if not row or row["state"] != 1:
+        return None
+    head = MODEL["scene"]["path"]
+    with contextlib.closing(cache()) as connection:
+        got = connection.execute("SELECT model, scores FROM scene_score WHERE scene_id = ?", (scene_id,)).fetchone()
+    if got and got[0] == head:
+        return json.loads(got[1])
+    data = stash_query(server, SCENE_QUERY, {"id": scene_id})
+    files = (data.get("findScene") or {}).get("files") or []
+    if not files or not files[0].get("duration"):
+        return None
+    path, duration = files[0]["path"], float(files[0]["duration"])
+    session = scorer(threads_setting(settings), settings.get("disableDownload") is not True)
+    ffmpeg = find_ffmpeg((data["configuration"].get("general") or {}).get("ffmpegPath") or "", server)
+    first = scene_first(row)
+    mask = scene_info().get("mask")
+    x = scene_features(Frames(session, ffmpeg, path, duration, embed=True, mask=mask), duration, first)
+    tags = scene_info()["tags"]
+    scores = {t: round(float(v), 4) for t, v in zip(tags, scene_scorer().scores([x])[0], strict=True)}
+    with contextlib.closing(cache()) as connection, connection:
+        connection.execute("INSERT OR REPLACE INTO scene_score (scene_id, model, first_s, scores, computed_at) VALUES (?, ?, ?, ?, ?)",
+                           (scene_id, head, first, json.dumps(scores), now()))  # fmt: skip
+    return scores
+
+
+def scene_scores_cached(scene_id: str) -> dict:
+    """The scene-tag scores already worked out for a scene by the current scene head, if any."""
+    if not os.path.isfile(CACHE_PATH):
+        return {}
+    with contextlib.closing(cache()) as connection:
+        got = connection.execute("SELECT model, scores FROM scene_score WHERE scene_id = ?", (scene_id,)).fetchone()
+    return json.loads(got[1]) if got and got[0] == MODEL.get("scene", {}).get("path") else {}
+
+
+def scene_tags_for(scene_id: str, server: dict, settings: dict) -> list[str]:
+    """The scene tags to add with a scene's act tags. Never in the way of
+    those: without the scene head's files, or if working them out fails,
+    none (and the act tags and markers go ahead)."""
+    if "scene" not in MODEL or not all(os.path.isfile(target_of(f)) for f in (MODEL["scene"], MODEL["scene"]["classes"])):
+        return []
+    try:
+        return scene_tag_picks(scene_scores(scene_id, server, settings))
+    except FilesMissing:
+        raise
+    except Exception as error:  # noqa: BLE001 - scene tags are extra
+        sys.stderr.write(f"\x01w\x02Auto Seek couldn't work out scene tags for scene {scene_id}: {error}\n")
+        return []
+
+
+def scene_tag_picks(scores: dict | None) -> list[str]:
+    """The scene tags whose score reaches their bar (tags without a bar aren't written)."""
+    bars = scene_info().get("bars") or {}
+    return [t for t, b in bars.items() if scores and scores.get(t, 0) >= b["bar"]]
+
+
+# ── "seen here" strips ─────────────────────────────────────────────────────
+# A worn item (or POV) the model sees on a timeline frame lights that part of
+# its strip. Only lit parts mean something: a frame below the bar may still
+# show it (a hand check found the strip misses it on many frames, while a lit
+# frame was right 94-99% of the time), so the page never reads dark as "not
+# there". Places get no strip: a scene is usually in one room throughout.
+
+
+def strip_ready() -> bool:
+    return "strip" in MODEL and all(os.path.isfile(target_of(f)) for f in (MODEL["strip"], MODEL["strip"]["classes"]))
+
+
+def strip_info() -> dict:
+    """The strip layer's json: its outputs' tags and, for the tags it shows, the bar."""
+    entry = MODEL.get("strip", {}).get("classes")
+    return read_json(target_of(entry), {}) if entry else {}
+
+
+def strip_tags() -> list[str]:
+    """The tags the strips show (those with a bar), in output order."""
+    info = strip_info()
+    bars = info.get("bars") or {}
+    return [t for t in info.get("tags") or () if t in bars]
+
+
+def strip_scorer() -> ort_api.Head:
+    key = ("strip", MODEL["strip"]["path"])
+    if key not in _scorer:
+        runtime = RUNTIMES[platform_key() or ""]
+        with open(target_of(MODEL["strip"]), "rb") as source:
+            _scorer[key] = ort_api.Head(target_of(runtime), source.read(), 1, len(strip_info()["tags"]))
+    return _scorer[key]
+
+
+def strip_scores(embeddings: list[list[float]]) -> list[list[int]]:
+    """Each frame's score (percent) for each shown tag, from its embedding."""
+    if not embeddings:
+        return []
+    tags = strip_info()["tags"]
+    keep = [tags.index(t) for t in strip_tags()]
+    return [[round(100 * out[j]) for j in keep] for out in strip_scorer().scores(embeddings)]
+
+
+def save_strips(scene_id: str, frames: dict, state: int, error: str | None = None) -> None:
+    rows = [[t, s] for t, s in sorted(frames.items())]
+    with contextlib.closing(cache()) as connection, connection:
+        connection.execute(
+            "INSERT OR REPLACE INTO strip (scene_id, model, frames, state, error, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (str(scene_id), MODEL["strip"]["path"], json.dumps(rows, separators=(",", ":")), state, error, now()),
+        )  # fmt: skip
+
+
+def load_strips(scene_id: str) -> dict | None:
+    """The scene's strip scores from the current strip layer, if any:
+    {"frames": {t: [percent per shown tag]}, "state", "error"}."""
+    if "strip" not in MODEL or not os.path.isfile(CACHE_PATH):
+        return None
+    with contextlib.closing(cache()) as connection:
+        row = connection.execute("SELECT model, frames, state, error FROM strip WHERE scene_id = ?", (str(scene_id),)).fetchone()
+    if row is None or row[0] != MODEL["strip"]["path"]:
+        return None
+    return {"frames": {float(t): s for t, s in json.loads(row[1])}, "state": row[2], "error": row[3]}
+
+
+def strips_wanted(scene_id: str, settings: dict) -> bool:
+    """A scanned scene whose strips aren't worked out (or failed) yet."""
+    if not timeline_on(settings) or not strip_ready():
+        return False
+    row = load_timeline(scene_id)
+    if not row or row["state"] != 1:
+        return False
+    got = load_strips(scene_id)
+    return not got or got["state"] == 0
+
+
+def scan_strips(scene_id: str, server: dict, yields: bool = False) -> dict:
+    """Strips for a scene scanned before they existed (or a scan that
+    couldn't keep them): the timeline's grid frames cut again, each read once
+    for its embedding. Saved as it goes; `yields` as for scan_timeline."""
+    data = stash_query(server, SCENE_QUERY, {"id": scene_id})
+    files = (data.get("findScene") or {}).get("files") or []
+    if not files or not files[0].get("duration"):
+        raise ValueError("This scene has no video file")
+    path, duration = files[0]["path"], float(files[0]["duration"])
+    config = data["configuration"]
+    settings = plugin_settings(config)
+    current_choice(settings)
+    got = load_strips(scene_id)
+    done = dict(got["frames"]) if got else {}
+    todo = [t for t in timeline_grid(duration, timeline_spacing(settings)) if t not in done]
+    session = scorer(threads_setting(settings), settings.get("disableDownload") is not True)
+    ffmpeg = find_ffmpeg((config.get("general") or {}).get("ffmpegPath") or "", server)
+    frames = Frames(session, ffmpeg, path, duration, embed=True)
+    try:
+        for i in range(0, len(todo), TIMELINE_BATCH):
+            batch = todo[i : i + TIMELINE_BATCH]
+            frames.score(batch)
+            good = [t for t in batch if frames.emb.get(t) is not None]
+            done.update({t: None for t in batch if t not in good})
+            done.update(zip(good, strip_scores([frames.emb[t] for t in good]), strict=True))
+            save_strips(scene_id, done, 0)
+            if yields and page_waiting(scene_id):
+                raise Paused(scene_id)
+        save_strips(scene_id, done, 1)
+    except (FilesMissing, Paused):
+        raise
+    except Exception as error:
+        save_strips(scene_id, done, 2, str(error)[:500])
+        raise
+    return load_strips(scene_id) or {}
+
+
+def seen_view(scene_id: str, timeline_state: str) -> dict | None:
+    """The page's "seen here" strips: the tags, their bars (percent) and
+    each grid frame's scores; None without a strip layer."""
+    if "strip" not in MODEL or not strip_ready():
+        return None
+    got = load_strips(scene_id)
+    state = "pending" if timeline_state == "done" else "waiting"
+    if got and got["state"] in (1, 2):
+        state = "done" if got["state"] == 1 else "failed"
+    bars = strip_info().get("bars") or {}
+    tags = strip_tags()
+    return {
+        "state": state,
+        "tags": tags,
+        "bars": [round(100 * bars[t]["bar"]) for t in tags],
+        "frames": [[t, s] for t, s in sorted(got["frames"].items()) if s is not None] if got else [],
+    }
+
+
 def head_classes() -> tuple[str, ...]:
     """The acts the chosen model's head outputs, in order: its classes file
     (written when the head is exported), else the model's own acts."""
@@ -1607,8 +2009,11 @@ class Frames:
     """Cuts frames of one scene and scores every act on them, each frame
     once; `acts[t]` is the scores (None for a blank grab)."""
 
-    def __init__(self, session, ffmpeg: str, path: str, duration: float, embed: bool = False):
+    def __init__(self, session, ffmpeg: str, path: str, duration: float, embed: bool = False, mask: dict | None = None):
         self.session, self.ffmpeg, self.path, self.duration = session, ffmpeg, path, duration
+        # With `mask` ({top, bottom, fill}): those rows of each frame set to
+        # the fill colour before scoring (a scene head trained that way).
+        self.mask = mask
         self.acts: dict[float, list[float] | None] = {}
         # With `embed`, each frame's embedding too (for the timeline head).
         self.embed, self.emb = embed, {}
@@ -1636,6 +2041,8 @@ class Frames:
         for t, pixels in zip(times, grabs, strict=True):
             acts = emb = None
             if pixels is not None and not blank(pixels):
+                if self.mask:
+                    pixels = masked(pixels, self.mask)
                 features = [t / d, t / 60, d / 3600]
                 if self.embed:
                     _, acts, emb = self.session.score_embedding(pixels, features)
@@ -1815,6 +2222,9 @@ def scan_timeline(scene_id: str, server: dict, yields: bool = False) -> dict:
     # down) keep the model's own. A grid frame is saved once the head has
     # scored it, so a paused scan's saved grid frames are the head's.
     headed = {t: a for t, a in stored.items() if t in on_grid} if head else {}
+    # "Seen here" strips from the same embeddings (never in the scan's way).
+    strip = head and strip_ready()
+    striped = dict((load_strips(scene_id) or {}).get("frames") or {}) if strip else {}
 
     def shown() -> dict:
         if not head:
@@ -1844,6 +2254,15 @@ def scan_timeline(scene_id: str, server: dict, yields: bool = False) -> dict:
         names = head_classes()
         for (t, _), acts in zip(rows, head_scorer().scores([x for _, x in rows]), strict=True):
             headed[t] = all_acts(list(acts), names)
+        nonlocal strip
+        if strip:
+            try:
+                striped.update({t: None for t in todo if frames.emb.get(t) is None})
+                good = [t for t, _ in rows]
+                striped.update(zip(good, strip_scores([frames.emb[t] for t in good]), strict=True))
+            except Exception as error:  # noqa: BLE001 - strips are extra
+                sys.stderr.write(f"\x01w\x02Auto Seek couldn't work out the seen-here strips for scene {scene_id}: {error}\n")
+                strip = False
 
     try:
         for i in range(0, len(grid), TIMELINE_BATCH):
@@ -1852,6 +2271,8 @@ def scan_timeline(scene_id: str, server: dict, yields: bool = False) -> dict:
             if head:
                 score_head(batch)
             save_timeline(scene_id, model, duration, shown(), {}, 0)
+            if strip:
+                save_strips(scene_id, striped, 0)
             if yields and page_waiting(scene_id):
                 save_timeline(scene_id, model, duration, shown(), {}, 3)
                 raise Paused(scene_id)
@@ -1880,6 +2301,8 @@ def scan_timeline(scene_id: str, server: dict, yields: bool = False) -> dict:
                 spans[act][1 if score >= TIMELINE["threshold"] else 0] = t
         firsts = {act: span[1] for act, span in sorted(spans.items(), key=lambda kv: kv[1][1])}
         save_timeline(scene_id, model, duration, shown(), firsts, 1)
+        if strip:  # done once every grid frame has its strip scores (else scan_strips finishes them)
+            save_strips(scene_id, striped, 1 if all(t in striped for t in grid) else 0)
     except (FilesMissing, Paused):
         raise
     except Exception as error:
@@ -2371,6 +2794,19 @@ def scene_proposal(scene_id: str, server: dict, settings: dict, narrow: bool = T
             continue
         names.add(tag["name"])
         scene_tags.append({"act": act, "tag": tag, "cover": cover[act], "has": bool(tag["id"] and tag["id"] in have)})
+    # Then the scene head's tags (places, clothes, POV): those that reach
+    # their bar ticked, those at half their bar or more offered unticked
+    # ("maybe"); only an unreviewed run's picks are ever written unasked.
+    sure = scene_tags_for(scene_id, server, settings)
+    scores = scene_scores_cached(scene_id) if "scene" in MODEL else {}
+    bars = scene_info().get("bars") or {} if "scene" in MODEL else {}
+    maybe = sorted((t for t, b in bars.items() if t not in sure and scores.get(t, 0) >= 0.5 * b["bar"]), key=lambda t: -scores[t])
+    for name in sure + maybe:
+        tag = tag_for(tags, name)
+        if tag["name"] not in names:
+            names.add(tag["name"])
+            scene_tags.append({"act": name, "tag": tag, "cover": None, "scene": True, "maybe": name in maybe,
+                               "score": scores.get(name), "has": bool(tag["id"] and tag["id"] in have)})  # fmt: skip
     return {"duration": plan["duration"], "narrowed": plan["narrowed"], "markers": markers, "tags": scene_tags,
             "scene_tags": [t["name"] for t in scene["tags"]], "run": marker_run(scene_id)}  # fmt: skip
 
@@ -2386,7 +2822,7 @@ def made_by(settings: dict) -> str:
 def default_picks(proposal: dict) -> tuple[list, list]:
     """What the review panel ticks at first, and what an unreviewed run adds."""
     markers = [m for m in proposal["markers"] if not (m["there"] or m["added"] or m["doubt"])]
-    tags = [t for t in proposal["tags"] if not t["has"]]
+    tags = [t for t in proposal["tags"] if not t["has"] and not t.get("maybe")]
     return markers, tags
 
 
@@ -2702,7 +3138,8 @@ def auto_marks(scene_id: str, server: dict, settings: dict, markers: bool = Fals
             elif asked or only_tag_ok(settings, proposal["scene_tags"]):
                 picks, acts = default_picks(proposal)
                 picks = not_rejected(picks, run.get("rejected") or [])
-                out = add_marks(scene_id, server, picks if want_m else [], [t["act"] for t in acts] if want_t else [],
+                extra = scene_tags_for(scene_id, server, settings) if want_t else []
+                out = add_marks(scene_id, server, picks if want_m else [], ([t["act"] for t in acts] + extra) if want_t else [],
                                 want_m, want_t, made_by(settings))  # fmt: skip
                 result = {"markers": len(out["markers"]), "tags": len(out["tags"]), "duration": proposal["duration"],
                           "marks": [[m[1], m[2]] for m in out["markers"]]}  # fmt: skip
@@ -2738,7 +3175,8 @@ def save_marks(args: dict, server: dict) -> dict:
             kinds = FINISH if m["act"] == CUMSHOT else SUBACTS.get(m["act"], ())
             kind = {"kind": m["kind"]} if m.get("kind") in kinds else {}
             markers.append({"act": m["act"], "from": float(m["from"]), "to": float(m["to"]), **kind})
-    acts = [a for a in args.get("tags") or [] if a in ACTS or a == CUMSHOT]
+    known = set(scene_info().get("bars") or {}) if "scene" in MODEL else set()
+    acts = [a for a in args.get("tags") or [] if a in ACTS or a == CUMSHOT or a in known]
     return add_marks(scene_id, server, markers, acts, bool(markers), bool(acts), made_by(settings_now(server)))
 
 
@@ -3350,7 +3788,7 @@ def rescan(args: dict, server: dict) -> dict:
     Seek added are redone once it is scanned. A start the viewer marked stays."""
     scene_id = str(int(args["scene_id"]))
     with contextlib.closing(cache()) as connection, connection:
-        for table in ("start_point", "timeline", "refined_start", "failure"):
+        for table in ("start_point", "timeline", "refined_start", "failure", "strip"):
             connection.execute(f"DELETE FROM {table} WHERE scene_id = ?", (scene_id,))  # noqa: S608
         # Markers Auto Seek added are redone after the new scan, as the
         # Refresh task does (edited ones stay the viewer's; an undone scene stays undone).
@@ -3528,6 +3966,14 @@ def work_on(scene_id: str, server: dict, settings: dict, yields: bool = False) -
             if isinstance(error, (FilesMissing, Paused)) or "can't run" in str(error):
                 raise
             return "failed"  # kept in the timeline row (state 2)
+    if strips_wanted(scene_id, settings):
+        try:
+            scan_strips(scene_id, server, yields)
+            did += "+strips"
+        except (FilesMissing, Paused):
+            raise
+        except Exception:  # noqa: BLE001 - kept in the strip row (state 2); strips are extra
+            pass
     # Markers and scene tags, when a setting or the Scenes page asks; a
     # failure here doesn't fail the scan.
     try:
@@ -3629,6 +4075,8 @@ def timeline_view(args: dict, server: dict) -> dict:
             queue_scene(scene_id, server, priority=int(time.time()))
         elif not scanning and not queued(scene_id):
             state = "idle"
+    if current and state == "done" and args.get("queue", True) and strips_wanted(scene_id, settings) and not queued(scene_id):
+        queue_scene(scene_id, server, priority=int(time.time()))
     shown = row if current else None  # another model's frames don't show
     frames = shown["frames"] if shown else []
     firsts = shown["firsts"] if shown and state == "done" else {}
@@ -3653,6 +4101,7 @@ def timeline_view(args: dict, server: dict) -> dict:
     grid = set(timeline_grid(duration, timeline_spacing(settings))) if duration else set()
     return {
         "state": state,
+        "seen": seen_view(scene_id, state),
         "error": shown["error"] if shown and state == "failed" else None,
         "duration": duration,
         "spacing": timeline_spacing(settings),

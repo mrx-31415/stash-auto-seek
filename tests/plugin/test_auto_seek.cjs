@@ -6,7 +6,7 @@ const source = fs.readFileSync(path.join(__dirname, "../../auto-seek/auto-seek.j
 const context = { Math, String, Number, parseFloat };
 vm.createContext(context);
 vm.runInContext(source.slice(source.indexOf("  // ── pure helpers"), source.indexOf("  // ── end pure helpers")), context);
-const { formatTime, parseVtt, spriteCue, timelineRows, actStretches, actStops, nextStop, heatColor, lockSteps, chapters, actColour, spanText, hitRuns, zoomWindow, rulerSteps, clearFirst, refinedAt } = context;
+const { formatTime, parseVtt, spriteCue, timelineRows, actStretches, actStops, nextStop, heatColor, lockSteps, chapters, actColour, spanText, hitRuns, zoomWindow, rulerSteps, clearFirst, refinedAt, seenRuns } = context;
 const plain = (value) => JSON.parse(JSON.stringify(value));
 
 // Times on the toasts and the pill: m:ss, with hours when needed.
@@ -150,4 +150,12 @@ assert.deepEqual(plain(rulerSteps(100000, 300)), [3600, 1800]);
   const refined = [["cowgirl", 50, 43.75], ["facial", 260, 257.5], ["kissing", 150, 145]];
   assert.equal(refinedAt(refined, "cowgirl", 50), 43.75);
   assert.equal(refinedAt(refined, "missionary", 50), 50);
+}
+
+// Seen-here strips: lit stretches from the grid frames at or above the tag's
+// bar; neighbouring lit frames join, a missing score never lights.
+{
+  const answer = { spacing: 10, seen: { tags: ["Bra", "Heels"], bars: [50, 60], frames: [[0, [10, 70]], [10, [55, 20]], [20, [90, null]], [30, [40, 65]], [50, [50, 10]]] } };
+  assert.deepEqual(plain(seenRuns(answer, 0)), [[10, 30], [50, 60]]);
+  assert.deepEqual(plain(seenRuns(answer, 1)), [[0, 10], [30, 40]]);
 }

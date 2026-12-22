@@ -1581,6 +1581,149 @@ def test_the_check_page_changes_moves_and_removes_a_runs_markers(backend, monkey
     assert backend.run_scene_list({"run_id": run}, {})["scenes"][0]["checked"] is True
 
 
+def test_scene_windows_are_the_scene_heads_training_windows(backend):
+    # As in the training labels: anchored on the first act, else on shares of the scene.
+    assert backend.scene_windows(1800, 300) == {"settings": (300, 1795), "pov": (10, 1795), "undress": (150, 420), "before": (15, 270)}
+    assert backend.scene_windows(1000, 20) == {"settings": (150, 995), "pov": (10, 995), "undress": (50, 250), "before": (10, 150)}
+    times = backend.scene_times(1800, 300)
+    assert [len(times[w]) for w in backend.SCENE_WINDOWS] == [4, 4, 4, 4] and times["before"][0] == 46.88
+
+
+def test_scene_frames_are_masked_and_read_one_by_one(backend, monkeypatch):
+    # The top and bottom strips go to the fill colour; the rest is untouched.
+    pixels = bytes(range(256)) * (224 * 224 * 3 // 256)
+    out = backend.masked(pixels, {"top": 22, "bottom": 36, "fill": [128, 128, 128]})
+    row = 224 * 3
+    assert len(out) == len(pixels) and set(out[: 22 * row]) == {128} and set(out[188 * row :]) == {128}
+    assert out[22 * row : 188 * row] == pixels[22 * row : 188 * row]
+    # A head that reads frames gets the 16 embeddings in window order; a blank grab borrows the nearest good frame.
+    info = {"input": "frames", "positions": [3 / 16, 7 / 16, 11 / 16, 15 / 16]}
+    monkeypatch.setattr(backend, "scene_info", lambda: info)
+    times = backend.scene_times(1800, 300)
+    assert times["settings"][0] == round(300 + 1495 * 3 / 16, 2)
+
+    class F:
+        emb: dict = {}
+
+        def score(self, ts):
+            for n, t in enumerate(ts):
+                self.emb[t] = None if n == 5 else [float(n), 1.0]
+
+    x = backend.scene_features(F(), 1800, 300)
+    assert len(x) == 32 and x[0:2] == [0.0, 1.0] and x[10] != 5.0 and x[11] == 1.0  # frame 5 was blank: another frame stands in
+
+
+def test_scene_tags_are_written_from_their_bars_and_undone(backend, monkeypatch):
+    def acts_at(t):
+        acts = [0.01] * len(backend.ACTS)
+        if 905 <= t < 1200:
+            acts[backend.ACTS.index("cowgirl")] = 0.95
+        return acts
+
+    settings = {"autoTags": True}
+    fake_scene(backend, monkeypatch, acts_at, settings=settings)
+    stash = FakeStash(backend, 1800, settings)
+    stash.tags.append({"id": "40", "name": "bedroom", "aliases": []})
+    monkeypatch.setattr(backend, "stash_query", stash)
+    monkeypatch.setattr(backend, "scene_info", lambda: {"tags": ["Bedroom", "POV", "Hospital"], "bars": {"Bedroom": {"bar": 0.8}, "POV": {"bar": 0.7}}})
+    monkeypatch.setattr(backend, "scene_scores", lambda scene_id, server, settings: {"Bedroom": 0.93, "POV": 0.4, "Hospital": 0.99})
+    monkeypatch.setattr(backend, "scene_scores_cached", lambda scene_id: {"Bedroom": 0.93, "POV": 0.4, "Hospital": 0.99})
+    monkeypatch.setitem(backend.MODEL, "scene", {"path": "models/scene.onnx", "classes": {"path": "models/scene.json"}})
+    monkeypatch.setattr(backend.os.path, "isfile", lambda path: True)
+    assert backend.scene_tag_picks({"Bedroom": 0.93, "POV": 0.4, "Hospital": 0.99}) == ["Bedroom"]  # Hospital has no bar: never written
+    backend.work_on("1", {}, settings)  # scans, then marks
+    assert len(stash.scene_tags) == 2 and "40" in stash.scene_tags  # Cowgirl (the act) and Bedroom (the scene)
+    assert "bedroom" in stash.fields["auto_seek_tags"]  # Stash's own tag name
+    # The Mark dialog lists it too (as on the scene now), and saving one from there is allowed.
+    chips = backend.scene_proposal("1", {}, settings)["tags"]
+    scene = [t for t in chips if t.get("scene")]
+    assert [(t["tag"]["name"], t["maybe"], t["has"]) for t in scene] == [("bedroom", False, True), ("POV", True, False)]  # POV .4 >= half its bar
+    backend.undo_view({"scene_id": "1"}, {})
+    assert stash.scene_tags == []
+
+
+def fake_strips(backend, monkeypatch, size="accurate"):
+    """A strip layer that sees a bra from 5:00 to 6:30 (the embedding says when the frame was cut); Bedroom has no bar (never shown)."""
+    monkeypatch.setitem(backend.MODELS[size], "strip", {"path": "models/strip.onnx", "classes": {"path": "models/strip.json"}})
+    monkeypatch.setattr(backend, "strip_info", lambda: {"tags": ["Bra", "Bedroom", "Heels"], "bars": {"Bra": {"bar": 0.5}, "Heels": {"bar": 0.6}}})
+    ready = {"on": True}
+    monkeypatch.setattr(backend, "strip_ready", lambda: ready["on"] and "strip" in backend.MODEL)
+    calls = []
+
+    class Strip:
+        def scores(self, rows):
+            calls.append(len(rows))
+            return [[0.9 if 300 <= row[0] < 390 else 0.1, 0.99, 0.2] for row in rows]
+
+    monkeypatch.setattr(backend, "strip_scorer", lambda: Strip())
+    return ready, calls
+
+
+def test_seen_strips_come_from_the_timeline_scans_own_frames(backend, monkeypatch):
+    n = len(backend.MODEL_ACTS)
+
+    class Head:
+        def scores(self, rows):
+            return [[0.01] * n for _ in rows]
+
+    cut, settings = fake_scene(backend, monkeypatch, lambda t: [0.01] * len(backend.ACTS), settings={"accurateModel": True}, head=True)
+    monkeypatch.setattr(backend, "_scorer", {})
+    monkeypatch.setattr(backend, "head_scorer", lambda: Head())
+    _, calls = fake_strips(backend, monkeypatch)
+    backend.scan_timeline("1", {})
+    got = backend.load_strips("1")
+    assert got["state"] == 1 and len(got["frames"]) == len(backend.timeline_grid(1800, 10))
+    assert got["frames"][300.0] == [90, 20] and got["frames"][0.0] == [10, 20]  # Bra, Heels: the tags with a bar
+    cuts = len(cut)
+    assert not backend.strips_wanted("1", settings)
+    view = backend.timeline_view({"scene_id": "1"}, {})
+    seen = view["seen"]
+    assert seen["state"] == "done" and seen["tags"] == ["Bra", "Heels"] and seen["bars"] == [50, 60]
+    lit = [t for t, s in seen["frames"] if s[0] >= seen["bars"][0]]
+    assert lit == [300.0, 310.0, 320.0, 330.0, 340.0, 350.0, 360.0, 370.0, 380.0]
+    assert len(cut) == cuts and not backend.queued("1")  # nothing cut again, nothing queued
+
+
+def test_a_scene_scanned_before_the_strips_gets_them_in_the_background(backend, monkeypatch):
+    cut, settings = fake_scene(backend, monkeypatch, lambda t: [0.01] * len(backend.ACTS), settings={"accurateModel": True})
+    ready, calls = fake_strips(backend, monkeypatch)
+    ready["on"] = False
+    backend.scan_timeline("1", {})
+    assert backend.load_strips("1") is None
+    assert backend.timeline_view({"scene_id": "1"}, {})["seen"] is None  # no strip layer: nothing about strips
+    ready["on"] = True
+    monkeypatch.setattr(backend, "start_worker", lambda server: None)
+    assert backend.strips_wanted("1", settings)
+    view = backend.timeline_view({"scene_id": "1"}, {})
+    assert view["state"] == "done" and view["seen"]["state"] == "pending" and backend.queued("1")
+    assert "+strips" in backend.work_on("1", {}, settings)
+    grid = backend.timeline_grid(1800, 10)
+    assert sum(calls) == len(grid) and set(grid) <= set(cut)  # each grid frame read once for its strips
+    assert backend.timeline_view({"scene_id": "1"}, {})["seen"]["state"] == "done"
+    assert not backend.strips_wanted("1", settings)
+
+
+def test_strips_never_fail_the_timeline_scan(backend, monkeypatch):
+    n = len(backend.MODEL_ACTS)
+
+    class Head:
+        def scores(self, rows):
+            return [[0.01] * n for _ in rows]
+
+    class Broken:
+        def scores(self, rows):
+            raise RuntimeError("bad strip file")
+
+    fake_scene(backend, monkeypatch, lambda t: [0.01] * len(backend.ACTS), settings={"accurateModel": True}, head=True)
+    monkeypatch.setattr(backend, "_scorer", {})
+    monkeypatch.setattr(backend, "head_scorer", lambda: Head())
+    fake_strips(backend, monkeypatch)
+    monkeypatch.setattr(backend, "strip_scorer", lambda: Broken())
+    row = backend.scan_timeline("1", {})
+    assert row["state"] == 1  # the timeline is done; its strips are left to the background
+    assert (backend.load_strips("1") or {"state": 0})["state"] == 0
+
+
 def test_scenes_page_selection_marks_after_the_scan(backend, monkeypatch):
     def acts_at(t):
         acts = [0.01] * len(backend.ACTS)

@@ -14,7 +14,9 @@ with a small image model on your Stash server and does three things with what it
 - **Maps every act across the scene** on a timeline under the player: one lane per
   act, a tap to jump to any of them, and zoom down to single frames.
 - **Marks the acts for you** as Stash markers and scene tags, scene by scene after
-  you've checked them, or across many scenes at once.
+  you've checked them, or across many scenes at once. It tags what else it sees as
+  well: where the scene is set, what's worn and POV, and it shows where in the scene
+  each item is seen.
 
 It works in a few seconds when you open a scene, or ahead of time in the background if
 you like, and no frames leave your server.

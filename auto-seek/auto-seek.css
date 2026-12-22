@@ -805,6 +805,10 @@
    score, against a dashed line at the threshold. */
 .auto-seek-tl-overview path { fill: rgba(255, 255, 255, 0.13); }
 .auto-seek-tl-lane .auto-seek-tl-overview rect.block { fill: var(--as-c, var(--as-tl-hit)); }
+.auto-seek-tl-lane rect.seen { fill: var(--as-c); }
+/* "Seen here" strips: a heading across the grid, then a row per item. */
+.auto-seek-tl-seen-head { grid-column: 1 / -1; margin: 0.5rem 0 0; font-size: 0.7rem; letter-spacing: 0.06em; text-transform: uppercase; opacity: 0.6; }
+.auto-seek-tl-seen-head span { text-transform: none; letter-spacing: 0; }
 .auto-seek-tl-lane .auto-seek-tl-overview rect.tick { fill: var(--as-c, var(--as-tl-hit)); opacity: 0.6; }
 .auto-seek-tl-overview, .auto-seek-tl-bars { transition: opacity 0.2s; }
 .auto-seek-timeline:not(.is-overview) .auto-seek-tl-overview,
