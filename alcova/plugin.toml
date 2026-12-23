@@ -1,0 +1,21 @@
+manifest = 1
+id = "auto-seek"
+name = "Auto Seek"
+version = "0.1.0"
+protocol = 1
+command = "run"
+runtime = "python-3.12"
+adds = ["moments"]
+reads = ["scene.video"]
+store = "500 MB"
+sites = ["huggingface.co", "github.com"]
+
+[settings]
+accurate = false
+threads = 2
+ffmpeg = ""
+
+[help]
+accurate = "A larger model: surer, but several times slower"
+threads = "Processor threads for the model"
+ffmpeg = "Path of ffmpeg, if it isn't found by itself"

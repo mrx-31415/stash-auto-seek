@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""Auto Seek as an Alcova plugin: looks through a video and says where each act starts.
+
+It speaks Alcova's worker protocol 1, one JSON message a line, and uses the
+models and marker rules of the Stash plugin (auto_seek.py) unchanged. It gets
+a video and its length, and knows nothing else about the scene. The models are
+kept in the plugin's own store.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import os
+import queue
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+for folder in (HERE, os.path.join(HERE, os.pardir, "auto-seek")):  # packaged, or in the repository
+    if os.path.isfile(os.path.join(folder, "auto_seek.py")):
+        sys.path.insert(0, folder)
+        break
+
+SPACING_S = 10.0
+SCAN_SHARE = 0.94  # of the progress bar; the rest is narrowing the starts
+DOWNLOAD_WAIT_S = 1800
+
+
+class Cancelled(Exception):
+    pass
+
+
+def load(store: str):
+    """auto_seek.py with its files in `store`: it reads its folder from the
+    command line when it is imported."""
+    if "auto_seek" not in sys.modules:
+        argv, sys.argv = sys.argv, [sys.argv[0], store]
+        try:
+            importlib.import_module("auto_seek")
+        finally:
+            sys.argv = argv
+    return sys.modules["auto_seek"]
+
+
+def cut(seek, ffmpeg: str, path: str, times: list[float], check: Callable[[], None]) -> Iterator[tuple[float, bytes | None]]:
+    """The frames at `times` in order. ffmpeg runs ahead of whoever reads
+    them, by a few frames only, so decoding and scoring overlap."""
+    groups = [times[i : i + seek.FRAMES_PER_RUN] for i in range(0, len(times), seek.FRAMES_PER_RUN)]
+    with ThreadPoolExecutor(seek.FFMPEG_SLOTS) as pool:
+        waiting: list = []
+        todo = iter(groups)
+        try:
+            while True:
+                while len(waiting) <= seek.FFMPEG_SLOTS and (group := next(todo, None)) is not None:
+                    waiting.append((group, pool.submit(seek.grab_frames, ffmpeg, path, group)))
+                if not waiting:
+                    return
+                group, grabbed = waiting.pop(0)
+                frames = grabbed.result()
+                check()
+                yield from zip(group, frames, strict=True)
+        finally:
+            for _, grabbed in waiting:
+                grabbed.cancel()
+
+
+def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[], None], tell: Callable[[float], None]) -> tuple[list, int]:
+    """Every grid frame's scores by the timeline head, in whole percents as
+    the Stash plugin keeps them, and how many frames couldn't be read."""
+    grid = seek.timeline_grid(length, SPACING_S)
+    embeddings: dict[float, list[float] | None] = {}
+    missing = 0
+    for i, (t, pixels) in enumerate(cut(seek, ffmpeg, path, grid, check)):
+        missing += pixels is None
+        if pixels is None or seek.blank(pixels):
+            embeddings[t] = None
+        else:
+            _, _, embeddings[t] = session.score_embedding(pixels, [t / length, t / 60, length / 3600])
+        check()
+        tell((i + 1) / len(grid))
+    rows = []
+    for t in grid:
+        centre = embeddings[t]
+        if centre is None:
+            continue
+        sides = [embeddings.get(round(t + d, 2)) for d in (-seek.HEAD_S, seek.HEAD_S)]
+        before, after = (centre if side is None else side for side in sides)
+        rows.append((t, centre + [(a + b + c) / 3 for a, b, c in zip(before, centre, after, strict=True)]))
+    names = seek.head_classes()
+    scored = seek.head_scorer().scores([x for _, x in rows]) if rows else []
+    dropped = {seek.ACTS.index(act) for act in seek.DROPPED}
+    frames = []
+    for (t, _), acts in zip(rows, scored, strict=True):
+        percents = [round(100 * v) for v in seek.all_acts(list(acts), names)]
+        frames.append([t, [0 if j in dropped else v for j, v in enumerate(percents)]])
+    return frames, missing
+
+
+def narrow(seek, session, ffmpeg: str, path: str, length: float, spans: list, check: Callable[[], None]) -> dict:
+    """Where between two grid frames each act starts: {(act, grid): start}."""
+    bounds = [[act, lo, hi, hi] for act, lo, hi in spans]
+    for _ in range(seek.REFINE_ROUNDS):
+        middles = [round((lo + hi) / 2, 2) for _, lo, hi, _ in bounds]
+        scores: dict[float, list[float] | None] = {}
+        for t, pixels in cut(seek, ffmpeg, path, sorted(set(middles)), check):
+            if pixels is None or seek.blank(pixels):
+                scores[t] = None
+            else:
+                scores[t] = seek.all_acts(list(session.score(pixels, [t / length, t / 60, length / 3600])[1]))
+        for span, t in zip(bounds, middles, strict=True):
+            if scores[t] is None:
+                span[1] = t  # blank: can't tell; look later
+            else:
+                span[2 if seek.act_score(span[0], scores[t]) >= seek.TIMELINE["threshold"] else 1] = t
+    return {(act, round(grid, 2)): start for act, _, start, grid in bounds}
+
+
+def moments(seek, frames: list, length: float, refined: dict) -> list[dict]:
+    """The Stash plugin's markers, as moments in Alcova's words."""
+    rows = [(t, a) for t, a in frames]
+    out = []
+    for m in seek.propose_markers(frames, length, SPACING_S, refined, seek.TIMELINE["threshold"]):
+        sure = seek.start_strength(rows, m["act"], m["grid"])
+        if m["doubt"]:
+            sure = min(sure, 0.49)  # likely the build-up: shown, but not chosen
+        start, end = max(0.0, m["from"]), min(length, m["to"])
+        found = {"label": seek.tag_names(m["act"])[0], "start": round(start, 2), "sure": round(min(1.0, sure), 2)}
+        if end - start >= 0.1:
+            found["end"] = round(end, 2)
+        out.append(found)
+    return out
+
+
+def files_ready(seek, settings: dict, check: Callable[[], None], tell: Callable[[float, str], None]):
+    """The loaded model. The first job fetches it into the store."""
+    until = time.monotonic() + DOWNLOAD_WAIT_S
+    while True:
+        try:
+            return seek.scorer(seek.threads_setting(settings))
+        except seek.StillDownloading:
+            if time.monotonic() > until:
+                raise ValueError("Fetching the model took too long") from None
+            tell(0.0, "Fetching the model")
+            for _ in range(10):
+                check()
+                time.sleep(0.1)
+
+
+def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[[float, str], None]) -> list[dict]:
+    path, length = given["video"], float(given["length"])
+    if length < 2:
+        return []
+    seek = load(given["store"])
+    seek.choose("accurate" if settings.get("accurate") else "fast")
+    session = files_ready(seek, settings, check, tell)
+    ffmpeg = str(settings.get("ffmpeg") or "") or seek.find_ffmpeg("", {})
+    frames, missing = scan(seek, session, ffmpeg, path, length, check, lambda done: tell(done * SCAN_SHARE, "Looking through the video"))
+    if missing > len(seek.timeline_grid(length, SPACING_S)) / 2:
+        raise ValueError("Most of the video couldn't be read")
+    proposed = seek.propose_markers(frames, length, SPACING_S, {}, seek.TIMELINE["threshold"])
+    spans = [(m["act"], m["lo"], m["grid"]) for m in proposed if m["lo"] is not None and m["grid"] - m["lo"] > 1]
+    refined = {}
+    for i in range(0, len(spans), seek.REFINE_MAX):
+        tell(SCAN_SHARE, "Finding where each one starts")
+        refined.update(narrow(seek, session, ffmpeg, path, length, spans[i : i + seek.REFINE_MAX], check))
+    return moments(seek, frames, length, refined)
+
+
+def main() -> None:
+    out = os.fdopen(os.dup(1), "w", encoding="utf-8")
+    os.dup2(2, 1)  # whatever a library prints must not end up between the messages
+    speak = threading.Lock()
+
+    def say(message: dict) -> None:
+        with speak:
+            out.write(json.dumps(message, separators=(",", ":")) + "\n")
+            out.flush()
+
+    jobs: queue.Queue = queue.Queue()
+    cancelled: set[str] = set()
+
+    def listen() -> None:
+        for line in sys.stdin:
+            message = json.loads(line)
+            if message.get("type") == "start":
+                jobs.put(message)
+            elif message.get("type") == "cancel":
+                cancelled.add(message.get("job"))
+        jobs.put(None)
+
+    threading.Thread(target=listen, daemon=True).start()
+    say({"type": "ready", "protocol": 1})
+    while (message := jobs.get()) is not None:
+        job, last = message["job"], [0.0, ""]
+
+        def check(job: str = job) -> None:
+            if job in cancelled:
+                raise Cancelled
+
+        def tell(done: float, note: str, job: str = job, last: list = last) -> None:
+            if note != last[1] or time.monotonic() - last[0] >= 0.5:
+                last[:] = [time.monotonic(), note]
+                say({"type": "progress", "job": job, "done": round(done, 3), "note": note})
+
+        try:
+            say({"type": "result", "job": job, "moments": look(message["input"], message.get("settings") or {}, check, tell)})
+        except Cancelled:
+            say({"type": "cancelled", "job": job})
+        except Exception as error:  # noqa: BLE001 - said to Alcova, which shows it
+            say({"type": "error", "job": job, "message": (str(error) or type(error).__name__)[:500]})
+
+
+if __name__ == "__main__":
+    main()

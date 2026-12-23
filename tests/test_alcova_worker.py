@@ -1,0 +1,116 @@
+"""The Alcova worker: its messages, and that it hands over the plugin's own markers."""
+
+import importlib.util
+import json
+import subprocess
+import sys
+import tomllib
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+SPEC = importlib.util.spec_from_file_location("alcova_worker", ROOT / "alcova" / "worker.py")
+worker = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(worker)
+
+
+@pytest.fixture
+def seek(tmp_path):
+    kept = sys.modules.pop("auto_seek", None)
+    try:
+        module = worker.load(str(tmp_path / "store"))
+        assert str(tmp_path / "store") in module.DATA_DIR, "its files belong in the plugin's store"
+        yield module
+    finally:
+        sys.modules.pop("auto_seek", None)
+        if kept is not None:
+            sys.modules["auto_seek"] = kept
+
+
+def frames(seek, act, start, end, length, score=95):
+    out = []
+    for t in seek.timeline_grid(length, worker.SPACING_S):
+        row = [0] * len(seek.ACTS)
+        if start <= t < end:
+            row[seek.ACTS.index(act)] = score
+        out.append([t, row])
+    return out
+
+
+def test_a_marker_becomes_a_moment_with_the_tag_name_as_its_label(seek):
+    rows = frames(seek, "cowgirl", 100, 300, 600)
+    (plan,) = seek.propose_markers(rows, 600, 10, {}, 0.8)
+    assert (plan["lo"], plan["grid"]) == (90, 100)
+    (found,) = worker.moments(seek, rows, 600, {("cowgirl", 100): 93.75})
+    assert found == {"label": seek.tag_names("cowgirl")[0], "start": 93.75, "end": 300, "sure": 0.95}
+
+
+def test_a_likely_build_up_is_shown_but_not_sure(seek):
+    rows = frames(seek, "facial", 200, 240, 600)
+    for t, row in rows:
+        if t >= 560:
+            row[seek.ACTS.index("facial")] = 95
+    found = worker.moments(seek, rows, 600, {})
+    assert [m["sure"] < 0.5 for m in found] == [True, False]
+
+
+def test_nothing_ends_after_the_video(seek):
+    found = worker.moments(seek, frames(seek, "missionary", 500, 700, 596.4), 596.4, {})
+    assert all(0 <= m["start"] <= 596.4 and m.get("end", 0) <= 596.4 for m in found) and found
+
+
+def test_frames_come_in_order_and_a_cancel_stops_cutting(seek, monkeypatch):
+    asked = []
+    monkeypatch.setattr(seek, "grab_frames", lambda ffmpeg, path, times: asked.append(times) or [str(t).encode() for t in times])
+    times = [float(t) for t in range(0, 1000, 10)]
+    assert [t for t, _ in worker.cut(seek, "ffmpeg", "v", times, lambda: None)] == times
+    asked.clear()
+
+    def stop():
+        raise worker.Cancelled
+
+    with pytest.raises(worker.Cancelled):
+        list(worker.cut(seek, "ffmpeg", "v", times, stop))
+    assert len(asked) <= 2 * seek.FFMPEG_SLOTS + 1, "it cuts only a little ahead"
+
+
+def test_narrowing_halves_the_gap_twice_and_skips_blank_frames(seek, monkeypatch):
+    monkeypatch.setattr(seek, "grab_frames", lambda ffmpeg, path, times: [None if t == 95 else str(t).encode() for t in times])
+    monkeypatch.setattr(seek, "blank", lambda pixels: False)
+
+    class Session:
+        def score(self, pixels, features):
+            row = [0.0] * len(seek.MODEL_ACTS)
+            row[seek.MODEL_ACTS.index("cowgirl")] = 1.0 if float(pixels) >= 193 else 0.0
+            return 0, row
+
+    got = worker.narrow(seek, Session(), "ffmpeg", "v", 600, [("cowgirl", 190, 200), ("cowgirl", 90, 100)], lambda: None)
+    assert got == {("cowgirl", 200): 195.0, ("cowgirl", 100): 100}
+
+
+def talk(*messages):
+    text = "".join(json.dumps(m) + "\n" for m in messages)
+    run = subprocess.run([sys.executable, str(ROOT / "alcova" / "worker.py")], input=text, capture_output=True, text=True, timeout=30, check=True)
+    return [json.loads(line) for line in run.stdout.splitlines()]
+
+
+def test_it_says_it_is_ready_and_answers_every_job(tmp_path):
+    job = {"type": "start", "job": "a", "input": {"kind": "moments", "video": "/none.mp4", "length": 1.5, "store": str(tmp_path), "out": str(tmp_path)}, "settings": {}}
+    broken = {"type": "start", "job": "b", "input": {}, "settings": {}}
+    said = talk(job, broken)
+    assert said[0] == {"type": "ready", "protocol": 1}
+    assert said[1] == {"type": "result", "job": "a", "moments": []}
+    assert (said[2]["type"], said[2]["job"]) == ("error", "b")
+
+
+def test_the_package_holds_all_it_needs(tmp_path):
+    out = tmp_path / "plugin.zip"
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_alcova.py"), str(out)], check=True)
+    with zipfile.ZipFile(out) as z:
+        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("auto_seek.py", "ort_api.py", "plugin.toml", "run", "worker.py")]
+        assert z.getinfo("auto-seek/run").external_attr >> 16 & 0o111, "run can be started"
+        manifest = tomllib.loads(z.read("auto-seek/plugin.toml").decode())
+    assert (manifest["adds"], manifest["reads"], manifest["command"]) == (["moments"], ["scene.video"], "run")
+    assert manifest["help"].keys() == manifest["settings"].keys()
