@@ -56,6 +56,26 @@ def test_a_likely_build_up_is_shown_but_not_sure(seek):
     assert [m["sure"] < 0.5 for m in found] == [True, False]
 
 
+def test_tracks_show_each_act_once_with_its_scores_and_start(seek):
+    rows = frames(seek, "cowgirl", 100, 300, 596.4)
+    for t, row in rows:
+        if t < 60:
+            row[seek.ACTS.index("kissing")] = 90
+    del rows[5]  # a blank frame
+    got = worker.tracks(seek, rows, 596.4, {("cowgirl", 100): 93.75})
+    by = {r["label"]: r for r in got["rows"]}
+    kissing, cowgirl = by[seek.tag_names("kissing")[0]], by[seek.tag_names("cowgirl")[0]]
+    assert (got["spacing"], len(by)) == (10, 2), "acts that never show have no row"
+    assert (cowgirl["blocks"], cowgirl["first"], cowgirl["start"]) == ([[100, 300]], 93.75, True)
+    assert (kissing["first"], kissing["start"], kissing["scores"][4:7]) == (0, False, [90, -1, 0])
+    assert len(cowgirl["scores"]) == len(seek.timeline_grid(596.4, 10))
+
+
+def test_every_row_has_a_name_of_its_own(seek):
+    names = [seek.tag_names(a)[0] for a in seek.SHOWN_ACTS[1:] if a not in seek.DROPPED]
+    assert len(names) == len(set(names)) <= 60
+
+
 def test_nothing_ends_after_the_video(seek):
     found = worker.moments(seek, frames(seek, "missionary", 500, 700, 596.4), 596.4, {})
     assert all(0 <= m["start"] <= 596.4 and m.get("end", 0) <= 596.4 for m in found) and found

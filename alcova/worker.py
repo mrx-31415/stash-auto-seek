@@ -135,6 +135,37 @@ def moments(seek, frames: list, length: float, refined: dict) -> list[dict]:
     return out
 
 
+def tracks(seek, frames: list, length: float, refined: dict) -> dict:
+    """The timeline: each act that shows somewhere, with its blocks, its
+    score on every grid frame (-1: blank) and where it first clearly starts."""
+    rows = [(t, a) for t, a in frames]
+    threshold = seek.TIMELINE["threshold"]
+    by_time = dict(rows)
+    grid = seek.timeline_grid(length, SPACING_S)
+    blocks: dict[str, list[list[float]]] = {}
+    for act, a, b, *_ in sorted(seek.act_blocks(rows, length, SPACING_S, threshold), key=lambda f: f[1]):
+        mine, a, b = blocks.setdefault(act, []), max(0.0, a), min(b, length)
+        if mine and a <= mine[-1][1]:
+            mine[-1][1] = max(mine[-1][1], b)
+        elif b > a:
+            mine.append([a, b])
+    opening = {*seek.STAGES[seek.DEFAULT_STAGE], seek.CUMSHOT}
+    out = []
+    for act in seek.SHOWN_ACTS[1:]:  # the first is "nothing yet"
+        if act in seek.DROPPED:
+            continue
+        scores = [round(seek.act_score(act, by_time[t])) if t in by_time else -1 for t in grid]
+        if not blocks.get(act) and max(scores, default=0) < 50:
+            continue
+        row = {"label": seek.tag_names(act)[0], "blocks": blocks.get(act, []), "scores": scores, "start": act in opening}
+        if row["blocks"]:
+            a, b = row["blocks"][0]
+            sure = next((t for t, s in rows if a <= t < b and seek.act_score(act, s) / 100 >= threshold), a)
+            row["first"] = round(min(length, refined.get((act, round(sure, 2)), sure)), 2)
+        out.append(row)
+    return {"spacing": SPACING_S, "rows": out}
+
+
 def files_ready(seek, settings: dict, check: Callable[[], None], tell: Callable[[float, str], None]):
     """The loaded model. The first job fetches it into the store."""
     until = time.monotonic() + DOWNLOAD_WAIT_S
@@ -150,10 +181,10 @@ def files_ready(seek, settings: dict, check: Callable[[], None], tell: Callable[
                 time.sleep(0.1)
 
 
-def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[[float, str], None]) -> list[dict]:
+def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[[float, str], None]) -> dict:
     path, length = given["video"], float(given["length"])
     if length < 2:
-        return []
+        return {"moments": []}
     seek = load(given["store"])
     seek.choose("accurate" if settings.get("accurate") else "fast")
     session = files_ready(seek, settings, check, tell)
@@ -167,7 +198,7 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     for i in range(0, len(spans), seek.REFINE_MAX):
         tell(SCAN_SHARE, "Finding where each one starts")
         refined.update(narrow(seek, session, ffmpeg, path, length, spans[i : i + seek.REFINE_MAX], check))
-    return moments(seek, frames, length, refined)
+    return {"moments": moments(seek, frames, length, refined), "tracks": tracks(seek, frames, length, refined)}
 
 
 def main() -> None:
@@ -207,7 +238,7 @@ def main() -> None:
                 say({"type": "progress", "job": job, "done": round(done, 3), "note": note})
 
         try:
-            say({"type": "result", "job": job, "moments": look(message["input"], message.get("settings") or {}, check, tell)})
+            say({"type": "result", "job": job, **look(message["input"], message.get("settings") or {}, check, tell)})
         except Cancelled:
             say({"type": "cancelled", "job": job})
         except Exception as error:  # noqa: BLE001 - said to Alcova, which shows it
