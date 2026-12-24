@@ -134,3 +134,14 @@ def test_the_package_holds_all_it_needs(tmp_path):
         manifest = tomllib.loads(z.read("auto-seek/plugin.toml").decode())
     assert (manifest["adds"], manifest["reads"], manifest["command"]) == (["moments"], ["scene.video"], "run")
     assert manifest["help"].keys() == manifest["settings"].keys()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="run is a shell script")
+def test_without_an_environment_it_still_knows_its_python(tmp_path):
+    """Alcova clears the environment, and the model is fetched by a second Python."""
+    run = tmp_path / "run"
+    run.write_bytes((ROOT / "alcova" / "run").read_bytes())
+    run.chmod(0o755)
+    (tmp_path / "worker.py").write_text("import sys\nprint(sys.executable)\n")
+    said = subprocess.run([str(run)], env={}, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
+    assert Path(said).is_file()
