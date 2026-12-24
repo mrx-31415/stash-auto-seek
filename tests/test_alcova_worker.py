@@ -129,8 +129,8 @@ def test_the_package_holds_all_it_needs(tmp_path):
     out = tmp_path / "plugin.zip"
     subprocess.run([sys.executable, str(ROOT / "scripts" / "build_alcova.py"), str(out)], check=True)
     with zipfile.ZipFile(out) as z:
-        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("auto_seek.py", "ort_api.py", "plugin.toml", "run", "worker.py")]
-        assert z.getinfo("auto-seek/run").external_attr >> 16 & 0o111, "run can be started"
+        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("auto_seek.py", "ort_api.py", "plugin.toml", "run", "setup.sh", "worker.py")]
+        assert all(z.getinfo(f"auto-seek/{n}").external_attr >> 16 & 0o111 for n in ("run", "setup.sh")), "both can be started"
         manifest = tomllib.loads(z.read("auto-seek/plugin.toml").decode())
     assert (manifest["adds"], manifest["reads"], manifest["command"]) == (["moments"], ["scene.video"], "run")
     assert manifest["help"].keys() == manifest["settings"].keys()
@@ -145,3 +145,22 @@ def test_without_an_environment_it_still_knows_its_python(tmp_path):
     (tmp_path / "worker.py").write_text("import sys\nprint(sys.executable)\n")
     said = subprocess.run([str(run)], env={}, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
     assert Path(said).is_file()
+
+
+def test_threads_follow_the_processor_unless_someone_chose():
+    assert [worker.threads({}, n) for n in (1, 4, 8, 16, 64)] == [1, 1, 2, 4, 4]
+    assert [worker.threads({"threads": n}, 8) for n in (0, 3, 99, "x")] == [2, 3, 16, 2]
+
+
+def test_it_uses_its_own_ffmpeg_only_where_there_is_no_other(seek, tmp_path, monkeypatch):
+    monkeypatch.setattr(worker, "HERE", str(tmp_path))
+    monkeypatch.setattr(seek.shutil, "which", lambda name: None)
+    with pytest.raises(ValueError, match="ffmpeg was not found"):
+        worker.find_ffmpeg(seek, {})
+    own = tmp_path / "venv" / "bin" / "ffmpeg"
+    own.parent.mkdir(parents=True)
+    own.write_text("")
+    assert worker.find_ffmpeg(seek, {}) == str(own)
+    monkeypatch.setattr(seek.shutil, "which", lambda name: sys.executable)
+    assert worker.find_ffmpeg(seek, {}) == sys.executable
+    assert worker.find_ffmpeg(seek, {"ffmpeg": "/chosen/ffmpeg"}) == "/chosen/ffmpeg"

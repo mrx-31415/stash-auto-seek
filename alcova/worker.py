@@ -166,12 +166,32 @@ def tracks(seek, frames: list, length: float, refined: dict) -> dict:
     return {"spacing": SPACING_S, "rows": out}
 
 
+def threads(settings: dict, cores: int) -> int:
+    """The model's threads. The best number was 2 on 8 cores and 4 on 16, as
+    reading the frames needs the others."""
+    try:
+        chosen = int(settings.get("threads") or 0)
+    except (TypeError, ValueError):
+        chosen = 0
+    return min(16, chosen) if chosen > 0 else max(1, min(4, cores // 4))
+
+
+def find_ffmpeg(seek, settings: dict) -> str:
+    own = os.path.join(HERE, "venv", "bin", "ffmpeg")  # from setup.sh, where the machine has none
+    try:
+        return str(settings.get("ffmpeg") or "") or seek.find_ffmpeg("", {})
+    except ValueError:
+        if os.path.isfile(own):
+            return own
+        raise
+
+
 def files_ready(seek, settings: dict, check: Callable[[], None], tell: Callable[[float, str], None]):
     """The loaded model. The first job fetches it into the store."""
     until = time.monotonic() + DOWNLOAD_WAIT_S
     while True:
         try:
-            return seek.scorer(seek.threads_setting(settings))
+            return seek.scorer(threads(settings, os.cpu_count() or 2))
         except seek.StillDownloading:
             if time.monotonic() > until:
                 raise ValueError("Fetching the model took too long") from None
@@ -188,7 +208,8 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     seek = load(given["store"])
     seek.choose("accurate" if settings.get("accurate") else "fast")
     session = files_ready(seek, settings, check, tell)
-    ffmpeg = str(settings.get("ffmpeg") or "") or seek.find_ffmpeg("", {})
+    ffmpeg = find_ffmpeg(seek, settings)
+    seek.FFMPEG_SLOTS = max(4, min(8, (os.cpu_count() or 2) // 2))
     frames, missing = scan(seek, session, ffmpeg, path, length, check, lambda done: tell(done * SCAN_SHARE, "Looking through the video"))
     if missing > len(seek.timeline_grid(length, SPACING_S)) / 2:
         raise ValueError("Most of the video couldn't be read")

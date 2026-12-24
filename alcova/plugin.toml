@@ -1,21 +1,23 @@
 manifest = 1
 id = "auto-seek"
 name = "Auto Seek"
-version = "0.1.0"
+version = "0.2.0"
 protocol = 1
 command = "run"
 runtime = "python-3.12"
+# On a worker machine without ffmpeg, this fetches one.
+setup = "setup.sh"
 adds = ["moments"]
 reads = ["scene.video"]
 store = "500 MB"
-sites = ["huggingface.co", "github.com"]
+sites = ["huggingface.co", "github.com", "pypi.org", "files.pythonhosted.org"]
 
 [settings]
 accurate = false
-threads = 2
+threads = 0
 ffmpeg = ""
 
 [help]
 accurate = "A larger model: surer, but several times slower"
-threads = "Processor threads for the model"
+threads = "Processor threads for the model. 0 picks them by the processor"
 ffmpeg = "Path of ffmpeg, if it isn't found by itself"
