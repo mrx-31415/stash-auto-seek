@@ -1,7 +1,7 @@
 manifest = 1
 id = "auto-seek"
 name = "Auto Seek"
-version = "0.4.0"
+version = "0.5.0"
 protocol = 1
 command = "run"
 runtime = "python-3.12"
@@ -14,15 +14,16 @@ sites = ["huggingface.co", "github.com", "pypi.org", "files.pythonhosted.org"]
 gpu = true
 
 [settings]
-accurate = false
-large = false
-threads = 0
+model = "Fast"
 graphics_card = true
+threads = 0
 ffmpeg = ""
 
+[choices]
+model = ["Fast", "Accurate", "Large"]
+
 [help]
-accurate = "A larger model: surer, but several times slower on the processor"
-large = "The largest model: finds the most, and goes before accurate. Meant for a graphics card"
-threads = "Processor threads for the model. 0 picks them by the processor"
+model = "Larger ones find more, and are several times slower on the processor. On a graphics card all three are fast"
 graphics_card = "Use an NVIDIA card on a worker machine that has one. Without one it uses the processor"
+threads = "Processor threads for the model. 0 picks them by the processor"
 ffmpeg = "Path of ffmpeg, if it isn't found by itself"

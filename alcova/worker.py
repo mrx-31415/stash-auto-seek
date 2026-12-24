@@ -168,7 +168,8 @@ def tracks(seek, frames: list, length: float, refined: dict) -> dict:
 
 
 def size_of(settings: dict) -> str:
-    return "large" if settings.get("large") else "accurate" if settings.get("accurate") else "fast"
+    size = str(settings.get("model") or "").lower()
+    return size if size in ("fast", "accurate", "large") else "fast"
 
 
 def threads(settings: dict, cores: int) -> int:

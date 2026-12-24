@@ -195,11 +195,11 @@ def test_a_card_that_fills_up_leaves_the_rest_to_the_processor(seek, gpu, monkey
     monkeypatch.setattr(seek, "fetch", lambda entry, progress: fetched.append(entry["path"]))
     monkeypatch.setattr(seek, "write_json", lambda path, value: None)
     monkeypatch.setattr(gpu, "Session", lambda path: loaded.append(path) or Scores("card", fails_after=2))
-    first = worker.on_card(seek, {"accurate": True}, Scores("processor"), lambda *_: None)
+    first = worker.on_card(seek, {"model": "Accurate"}, Scores("processor"), lambda *_: None)
     assert [first.score_embedding(), first.score(), first.score(), first.score()] == ["card", "card", "processor", "processor"]
     assert fetched == [gpu.MODELS["accurate"]["path"]]
     # The next video tries the card again.
-    assert worker.on_card(seek, {"accurate": True}, Scores("processor"), lambda *_: None).score() == "card"
+    assert worker.on_card(seek, {"model": "Accurate"}, Scores("processor"), lambda *_: None).score() == "card"
     assert len(loaded) == 2
 
 
@@ -216,6 +216,9 @@ def test_no_card_or_no_file_never_fails_a_job(seek, gpu, monkeypatch):
     assert worker.on_card(seek, {}, processor, lambda *_: None) is processor
 
 
-def test_the_largest_model_chosen_is_used(seek, gpu):
-    assert [worker.size_of(s) for s in ({}, {"accurate": True}, {"large": True}, {"accurate": True, "large": True})] == ["fast", "accurate", "large", "large"]
-    assert gpu.MODELS.keys() == seek.MODELS.keys(), "each has a file for the card"
+def test_every_model_on_offer_is_known(seek, gpu):
+    manifest = tomllib.loads((ROOT / "alcova" / "plugin.toml").read_text(encoding="utf-8"))
+    offered = [worker.size_of({"model": name}) for name in manifest["choices"]["model"]]
+    assert offered == ["fast", "accurate", "large"] and set(offered) == seek.MODELS.keys() == gpu.MODELS.keys()
+    assert manifest["settings"]["model"] in manifest["choices"]["model"]
+    assert worker.size_of({}) == "fast"
