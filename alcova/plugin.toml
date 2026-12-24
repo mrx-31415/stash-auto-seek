@@ -1,23 +1,26 @@
 manifest = 1
 id = "auto-seek"
 name = "Auto Seek"
-version = "0.2.0"
+version = "0.3.0"
 protocol = 1
 command = "run"
 runtime = "python-3.12"
-# On a worker machine without ffmpeg, this fetches one.
+# On a worker machine: what an NVIDIA card needs, and ffmpeg where there is none.
 setup = "setup.sh"
 adds = ["moments"]
 reads = ["scene.video"]
-store = "500 MB"
+store = "1 GB"
 sites = ["huggingface.co", "github.com", "pypi.org", "files.pythonhosted.org"]
+gpu = true
 
 [settings]
 accurate = false
 threads = 0
+graphics_card = true
 ffmpeg = ""
 
 [help]
-accurate = "A larger model: surer, but several times slower"
+accurate = "A larger model: surer, but several times slower on the processor"
 threads = "Processor threads for the model. 0 picks them by the processor"
+graphics_card = "Use an NVIDIA card on a worker machine that has one. Without one it uses the processor"
 ffmpeg = "Path of ffmpeg, if it isn't found by itself"

@@ -15,6 +15,7 @@ FILES = {
     "plugin.toml": ROOT / "alcova" / "plugin.toml",
     "run": ROOT / "alcova" / "run",
     "setup.sh": ROOT / "alcova" / "setup.sh",
+    "gpu.py": ROOT / "alcova" / "gpu.py",
     "worker.py": ROOT / "alcova" / "worker.py",
     "auto_seek.py": ROOT / "auto-seek" / "auto_seek.py",
     "ort_api.py": ROOT / "auto-seek" / "ort_api.py",

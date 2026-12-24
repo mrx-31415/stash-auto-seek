@@ -10,6 +10,7 @@ kept in the plugin's own store.
 from __future__ import annotations
 
 import importlib
+import importlib.util
 import json
 import os
 import queue
@@ -201,6 +202,36 @@ def files_ready(seek, settings: dict, check: Callable[[], None], tell: Callable[
                 time.sleep(0.1)
 
 
+_card: dict = {}  # the model on the card, kept between jobs
+
+
+def on_card(seek, settings: dict, processor, tell: Callable[[float, str], None]):
+    """The model on the graphics card if this machine is set up for that, else
+    the one given. Nothing about the card may fail a job."""
+
+    def failed(error: Exception) -> None:
+        _card.clear()
+        print(f"The graphics card isn't used: {error}", file=sys.stderr, flush=True)
+
+    if not settings.get("graphics_card", True) or importlib.util.find_spec("onnxruntime") is None:
+        return processor
+    try:
+        import gpu
+
+        model = gpu.MODELS["accurate" if settings.get("accurate") else "fast"]
+        if model["path"] not in _card:
+            _card.clear()
+            verified = seek.read_json(seek.VERIFIED_PATH, {})
+            if not seek.file_ready(model, verified):
+                seek.fetch(model, lambda received: tell(0.0, "Fetching the model for the graphics card"))
+                seek.write_json(seek.VERIFIED_PATH, {**verified, model["path"]: model["sha256"]})
+            _card[model["path"]] = gpu.Session(seek.target_of(model))
+        return gpu.WithFallback(_card[model["path"]], processor, failed)
+    except Exception as error:  # noqa: BLE001 - the processor does it then
+        failed(error)
+        return processor
+
+
 def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[[float, str], None]) -> dict:
     path, length = given["video"], float(given["length"])
     if length < 2:
@@ -208,9 +239,11 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     seek = load(given["store"])
     seek.choose("accurate" if settings.get("accurate") else "fast")
     session = files_ready(seek, settings, check, tell)
+    session = on_card(seek, settings, session, tell)
     ffmpeg = find_ffmpeg(seek, settings)
     seek.FFMPEG_SLOTS = max(4, min(8, (os.cpu_count() or 2) // 2))
-    frames, missing = scan(seek, session, ffmpeg, path, length, check, lambda done: tell(done * SCAN_SHARE, "Looking through the video"))
+    note = "Looking through the video" + (" with the graphics card" if _card and settings.get("graphics_card", True) else "")
+    frames, missing = scan(seek, session, ffmpeg, path, length, check, lambda done: tell(done * SCAN_SHARE, note))
     if missing > len(seek.timeline_grid(length, SPACING_S)) / 2:
         raise ValueError("Most of the video couldn't be read")
     proposed = seek.propose_markers(frames, length, SPACING_S, {}, seek.TIMELINE["threshold"])

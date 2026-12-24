@@ -129,7 +129,7 @@ def test_the_package_holds_all_it_needs(tmp_path):
     out = tmp_path / "plugin.zip"
     subprocess.run([sys.executable, str(ROOT / "scripts" / "build_alcova.py"), str(out)], check=True)
     with zipfile.ZipFile(out) as z:
-        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("auto_seek.py", "ort_api.py", "plugin.toml", "run", "setup.sh", "worker.py")]
+        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("auto_seek.py", "gpu.py", "ort_api.py", "plugin.toml", "run", "setup.sh", "worker.py")]
         assert all(z.getinfo(f"auto-seek/{n}").external_attr >> 16 & 0o111 for n in ("run", "setup.sh")), "both can be started"
         manifest = tomllib.loads(z.read("auto-seek/plugin.toml").decode())
     assert (manifest["adds"], manifest["reads"], manifest["command"]) == (["moments"], ["scene.video"], "run")
@@ -164,3 +164,53 @@ def test_it_uses_its_own_ffmpeg_only_where_there_is_no_other(seek, tmp_path, mon
     monkeypatch.setattr(seek.shutil, "which", lambda name: sys.executable)
     assert worker.find_ffmpeg(seek, {}) == sys.executable
     assert worker.find_ffmpeg(seek, {"ffmpeg": "/chosen/ffmpeg"}) == "/chosen/ffmpeg"
+
+
+class Scores:
+    def __init__(self, name, fails_after=None):
+        self.name, self.left = name, fails_after
+
+    def score(self, *_):
+        if self.left == 0:
+            raise RuntimeError("out of memory")
+        self.left = None if self.left is None else self.left - 1
+        return self.name
+
+    score_embedding = score
+
+
+@pytest.fixture
+def gpu(monkeypatch):
+    monkeypatch.syspath_prepend(str(ROOT / "alcova"))
+    monkeypatch.setattr(worker, "_card", {})
+    monkeypatch.setattr(worker.importlib.util, "find_spec", lambda name: name == "onnxruntime")
+    import gpu
+
+    return gpu
+
+
+def test_a_card_that_fills_up_leaves_the_rest_to_the_processor(seek, gpu, monkeypatch):
+    fetched, loaded = [], []
+    monkeypatch.setattr(seek, "file_ready", lambda entry, verified: verified.get(entry["path"]) == entry["sha256"])
+    monkeypatch.setattr(seek, "fetch", lambda entry, progress: fetched.append(entry["path"]))
+    monkeypatch.setattr(seek, "write_json", lambda path, value: None)
+    monkeypatch.setattr(gpu, "Session", lambda path: loaded.append(path) or Scores("card", fails_after=2))
+    first = worker.on_card(seek, {"accurate": True}, Scores("processor"), lambda *_: None)
+    assert [first.score_embedding(), first.score(), first.score(), first.score()] == ["card", "card", "processor", "processor"]
+    assert fetched == [gpu.MODELS["accurate"]["path"]]
+    # The next video tries the card again.
+    assert worker.on_card(seek, {"accurate": True}, Scores("processor"), lambda *_: None).score() == "card"
+    assert len(loaded) == 2
+
+
+def test_no_card_or_no_file_never_fails_a_job(seek, gpu, monkeypatch):
+    processor = Scores("processor")
+
+    def missing(*_):
+        raise OSError("404")
+
+    monkeypatch.setattr(seek, "fetch", missing)
+    assert worker.on_card(seek, {}, processor, lambda *_: None) is processor
+    assert worker.on_card(seek, {"graphics_card": False}, processor, lambda *_: None) is processor
+    monkeypatch.setattr(worker.importlib.util, "find_spec", lambda name: None)
+    assert worker.on_card(seek, {}, processor, lambda *_: None) is processor
