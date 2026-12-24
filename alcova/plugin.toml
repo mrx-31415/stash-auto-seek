@@ -1,7 +1,7 @@
 manifest = 1
 id = "auto-seek"
 name = "Auto Seek"
-version = "0.3.0"
+version = "0.4.0"
 protocol = 1
 command = "run"
 runtime = "python-3.12"
@@ -9,18 +9,20 @@ runtime = "python-3.12"
 setup = "setup.sh"
 adds = ["moments"]
 reads = ["scene.video"]
-store = "1 GB"
+store = "2 GB"
 sites = ["huggingface.co", "github.com", "pypi.org", "files.pythonhosted.org"]
 gpu = true
 
 [settings]
 accurate = false
+large = false
 threads = 0
 graphics_card = true
 ffmpeg = ""
 
 [help]
 accurate = "A larger model: surer, but several times slower on the processor"
+large = "The largest model: finds the most, and goes before accurate. Meant for a graphics card"
 threads = "Processor threads for the model. 0 picks them by the processor"
 graphics_card = "Use an NVIDIA card on a worker machine that has one. Without one it uses the processor"
 ffmpeg = "Path of ffmpeg, if it isn't found by itself"

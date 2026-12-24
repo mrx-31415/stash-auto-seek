@@ -214,3 +214,8 @@ def test_no_card_or_no_file_never_fails_a_job(seek, gpu, monkeypatch):
     assert worker.on_card(seek, {"graphics_card": False}, processor, lambda *_: None) is processor
     monkeypatch.setattr(worker.importlib.util, "find_spec", lambda name: None)
     assert worker.on_card(seek, {}, processor, lambda *_: None) is processor
+
+
+def test_the_largest_model_chosen_is_used(seek, gpu):
+    assert [worker.size_of(s) for s in ({}, {"accurate": True}, {"large": True}, {"accurate": True, "large": True})] == ["fast", "accurate", "large", "large"]
+    assert gpu.MODELS.keys() == seek.MODELS.keys(), "each has a file for the card"

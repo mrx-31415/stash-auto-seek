@@ -7,7 +7,7 @@ their own.
 
 from __future__ import annotations
 
-HF = "https://huggingface.co/mrx-31415/stash-models/resolve/main/auto-seek/"
+HF = "https://huggingface.co/mrx-31415/stash-models/resolve/0f6ccbfc31f13faa3c353882447431c6930f4cbf/auto-seek/"
 MODELS = {
     "fast": {
         "path": "models/auto-seek-acts-b32-jtf-fp16.onnx",
@@ -21,8 +21,14 @@ MODELS = {
         "sha256": "82cc2e08c8aff7039cedb898946cf3aa1384b75656b5892b7128ced2aab553bc",
         "size": 189114178,
     },
+    "large": {
+        "path": "models/auto-seek-acts-pecl14-jtl-fp16.onnx",
+        "url": HF + "auto-seek-acts-pecl14-jtl-fp16.onnx",
+        "sha256": "d2b578df2028b3c1d4403798aa81f0d19ae8f218740da35a0443142fcbc675e8",
+        "size": 637838552,
+    },
 }
-MEMORY = 2 << 30  # at most; both use about a quarter of it
+MEMORY = 2 << 30  # at most
 
 
 class Session:

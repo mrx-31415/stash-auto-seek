@@ -167,6 +167,10 @@ def tracks(seek, frames: list, length: float, refined: dict) -> dict:
     return {"spacing": SPACING_S, "rows": out}
 
 
+def size_of(settings: dict) -> str:
+    return "large" if settings.get("large") else "accurate" if settings.get("accurate") else "fast"
+
+
 def threads(settings: dict, cores: int) -> int:
     """The model's threads. The best number was 2 on 8 cores and 4 on 16, as
     reading the frames needs the others."""
@@ -218,7 +222,7 @@ def on_card(seek, settings: dict, processor, tell: Callable[[float, str], None])
     try:
         import gpu
 
-        model = gpu.MODELS["accurate" if settings.get("accurate") else "fast"]
+        model = gpu.MODELS[size_of(settings)]
         if model["path"] not in _card:
             _card.clear()
             verified = seek.read_json(seek.VERIFIED_PATH, {})
@@ -237,7 +241,7 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     if length < 2:
         return {"moments": []}
     seek = load(given["store"])
-    seek.choose("accurate" if settings.get("accurate") else "fast")
+    seek.choose(size_of(settings))
     session = files_ready(seek, settings, check, tell)
     session = on_card(seek, settings, session, tell)
     ffmpeg = find_ffmpeg(seek, settings)
