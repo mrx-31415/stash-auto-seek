@@ -27,7 +27,7 @@ for folder in (HERE, os.path.join(HERE, os.pardir, "auto-seek")):  # packaged, o
         break
 
 SPACING_S = 10.0
-LIVE_S = 1.0  # between two looks at what the scan has so far
+LIVE_S = 0.4  # between two looks at what the scan has so far
 SCAN_SHARE = 0.94  # of the progress bar; the rest is narrowing the starts
 DOWNLOAD_WAIT_S = 1800
 
