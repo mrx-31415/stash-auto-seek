@@ -27,6 +27,7 @@ for folder in (HERE, os.path.join(HERE, os.pardir, "auto-seek")):  # packaged, o
         break
 
 SPACING_S = 10.0
+LIVE_S = 1.0  # between two looks at what the scan has so far
 SCAN_SHARE = 0.94  # of the progress bar; the rest is narrowing the starts
 DOWNLOAD_WAIT_S = 1800
 
@@ -69,12 +70,34 @@ def cut(seek, ffmpeg: str, path: str, times: list[float], check: Callable[[], No
                 grabbed.cancel()
 
 
-def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[], None], tell: Callable[[float], None]) -> tuple[list, int]:
+def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[], None], tell: Callable[[float, list], None]) -> tuple[list, int]:
     """Every grid frame's scores by the timeline head, in whole percents as
-    the Stash plugin keeps them, and how many frames couldn't be read."""
+    the Stash plugin keeps them, and how many frames couldn't be read. `tell`
+    hears how far it is and the frames scored so far; a frame is scored once
+    the one after it, which the head looks at too, is there."""
     grid = seek.timeline_grid(length, SPACING_S)
     embeddings: dict[float, list[float] | None] = {}
     missing = 0
+    names = seek.head_classes()
+    dropped = {seek.ACTS.index(act) for act in seek.DROPPED}
+    frames: list = []
+    judged = 0  # of the grid
+
+    def judge(upto: int) -> None:
+        nonlocal judged
+        times = [t for t in grid[judged:upto] if embeddings[t] is not None]
+        judged = max(judged, upto)
+        rows = []
+        for t in times:
+            centre = embeddings[t]
+            sides = [embeddings.get(round(t + d, 2)) for d in (-seek.HEAD_S, seek.HEAD_S)]
+            before, after = (centre if side is None else side for side in sides)
+            rows.append(centre + [(a + b + c) / 3 for a, b, c in zip(before, centre, after, strict=True)])
+        for t, acts in zip(times, seek.head_scorer().scores(rows) if rows else [], strict=True):
+            percents = [round(100 * v) for v in seek.all_acts(list(acts), names)]
+            frames.append([t, [0 if j in dropped else v for j, v in enumerate(percents)]])
+
+    last = time.monotonic()
     for i, (t, pixels) in enumerate(cut(seek, ffmpeg, path, grid, check)):
         missing += pixels is None
         if pixels is None or seek.blank(pixels):
@@ -82,22 +105,11 @@ def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[
         else:
             _, _, embeddings[t] = session.score_embedding(pixels, [t / length, t / 60, length / 3600])
         check()
-        tell((i + 1) / len(grid))
-    rows = []
-    for t in grid:
-        centre = embeddings[t]
-        if centre is None:
-            continue
-        sides = [embeddings.get(round(t + d, 2)) for d in (-seek.HEAD_S, seek.HEAD_S)]
-        before, after = (centre if side is None else side for side in sides)
-        rows.append((t, centre + [(a + b + c) / 3 for a, b, c in zip(before, centre, after, strict=True)]))
-    names = seek.head_classes()
-    scored = seek.head_scorer().scores([x for _, x in rows]) if rows else []
-    dropped = {seek.ACTS.index(act) for act in seek.DROPPED}
-    frames = []
-    for (t, _), acts in zip(rows, scored, strict=True):
-        percents = [round(100 * v) for v in seek.all_acts(list(acts), names)]
-        frames.append([t, [0 if j in dropped else v for j, v in enumerate(percents)]])
+        if time.monotonic() - last >= LIVE_S:
+            last = time.monotonic()
+            judge(i)
+        tell((i + 1) / len(grid), frames)
+    judge(len(grid))
     return frames, missing
 
 
@@ -136,13 +148,14 @@ def moments(seek, frames: list, length: float, refined: dict) -> list[dict]:
     return out
 
 
-def tracks(seek, frames: list, length: float, refined: dict) -> dict:
+def tracks(seek, frames: list, length: float, refined: dict, upto: float | None = None) -> dict:
     """The timeline: each act that shows somewhere, with its blocks, its
-    score on every grid frame (-1: blank) and where it first clearly starts."""
+    score on every grid frame (-1: blank) and where it first clearly starts.
+    While the scan runs, `upto` is the end of what it has looked at."""
     rows = [(t, a) for t, a in frames]
     threshold = seek.TIMELINE["threshold"]
     by_time = dict(rows)
-    grid = seek.timeline_grid(length, SPACING_S)
+    grid = [t for t in seek.timeline_grid(length, SPACING_S) if upto is None or t < upto]
     blocks: dict[str, list[list[float]]] = {}
     for act, a, b, *_ in sorted(seek.act_blocks(rows, length, SPACING_S, threshold), key=lambda f: f[1]):
         mine, a, b = blocks.setdefault(act, []), max(0.0, a), min(b, length)
@@ -158,13 +171,13 @@ def tracks(seek, frames: list, length: float, refined: dict) -> dict:
         scores = [round(seek.act_score(act, by_time[t])) if t in by_time else -1 for t in grid]
         if not blocks.get(act) and max(scores, default=0) < 50:
             continue
-        row = {"label": seek.tag_names(act)[0], "blocks": blocks.get(act, []), "scores": scores, "start": act in opening}
+        row = {"label": seek.tag_names(act)[0], "blocks": blocks.get(act, []), "scores": scores, "start": act in opening, "color": seek.ACT_INFO[act]["colour"]}
         if row["blocks"]:
             a, b = row["blocks"][0]
             sure = next((t for t, s in rows if a <= t < b and seek.act_score(act, s) / 100 >= threshold), a)
             row["first"] = round(min(length, refined.get((act, round(sure, 2)), sure)), 2)
         out.append(row)
-    return {"spacing": SPACING_S, "rows": out}
+    return {"spacing": SPACING_S, "rows": out, **({} if upto is None else {"upto": round(upto, 2)})}
 
 
 def size_of(settings: dict) -> str:
@@ -237,7 +250,7 @@ def on_card(seek, settings: dict, processor, tell: Callable[[float, str], None])
         return processor
 
 
-def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[[float, str], None]) -> dict:
+def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[..., None]) -> dict:
     path, length = given["video"], float(given["length"])
     if length < 2:
         return {"moments": []}
@@ -248,7 +261,16 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     ffmpeg = find_ffmpeg(seek, settings)
     seek.FFMPEG_SLOTS = max(4, min(8, (os.cpu_count() or 2) // 2))
     note = "Looking through the video" + (" with the graphics card" if _card and settings.get("graphics_card", True) else "")
-    frames, missing = scan(seek, session, ffmpeg, path, length, check, lambda done: tell(done * SCAN_SHARE, note))
+    shown = 0
+
+    def so_far(done: float, frames: list) -> None:
+        nonlocal shown
+        if len(frames) == shown:
+            return tell(done * SCAN_SHARE, note)
+        shown = len(frames)
+        return tell(done * SCAN_SHARE, note, tracks(seek, frames, length, {}, min(length, frames[-1][0] + SPACING_S)))
+
+    frames, missing = scan(seek, session, ffmpeg, path, length, check, so_far)
     if missing > len(seek.timeline_grid(length, SPACING_S)) / 2:
         raise ValueError("Most of the video couldn't be read")
     proposed = seek.propose_markers(frames, length, SPACING_S, {}, seek.TIMELINE["threshold"])
@@ -291,10 +313,10 @@ def main() -> None:
             if job in cancelled:
                 raise Cancelled
 
-        def tell(done: float, note: str, job: str = job, last: list = last) -> None:
-            if note != last[1] or time.monotonic() - last[0] >= 0.5:
+        def tell(done: float, note: str, seen: dict | None = None, job: str = job, last: list = last) -> None:
+            if seen or note != last[1] or time.monotonic() - last[0] >= 0.5:
                 last[:] = [time.monotonic(), note]
-                say({"type": "progress", "job": job, "done": round(done, 3), "note": note})
+                say({"type": "progress", "job": job, "done": round(done, 3), "note": note, **({"tracks": seen} if seen else {})})
 
         try:
             say({"type": "result", "job": job, **look(message["input"], message.get("settings") or {}, check, tell)})

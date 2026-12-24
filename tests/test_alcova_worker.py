@@ -71,6 +71,42 @@ def test_tracks_show_each_act_once_with_its_scores_and_start(seek):
     assert len(cowgirl["scores"]) == len(seek.timeline_grid(596.4, 10))
 
 
+def test_the_scan_shows_what_it_has_and_ends_the_same(seek, monkeypatch):
+    """Scored as it goes, a frame waits for the one after it. The result is the
+    same as when all are scored at the end."""
+
+    class Session:
+        def score_embedding(self, pixels, extra):
+            return None, None, [float(pixels[0]), 1.0]
+
+    class Head:
+        def scores(self, rows):
+            return [[row[0] / 1000, row[2] / 1000] for row in rows]
+
+    monkeypatch.setattr(worker, "cut", lambda seek, ffmpeg, path, times, check: ((t, None if t == 50 else bytes([int(t / 10) + 1])) for t in times))
+    monkeypatch.setattr(seek, "blank", lambda pixels: False)
+    monkeypatch.setattr(seek, "head_scorer", lambda: Head())
+    monkeypatch.setattr(seek, "head_classes", lambda: ["a", "b"])
+    monkeypatch.setattr(seek, "all_acts", lambda acts, names: [acts[0]] * len(seek.ACTS))
+    ends = []
+    for every in (0, 1e9):
+        monkeypatch.setattr(worker, "LIVE_S", every)
+        heard = []
+        ends.append(worker.scan(seek, Session(), "", "", 300, lambda: None, lambda done, frames: heard.append((done, len(frames)))))
+        assert heard[-1][0] == 1 and [n for _, n in heard] == sorted(n for _, n in heard)
+        assert (heard[10][1] > 5) == (every == 0)
+    assert ends[0] == ends[1] and ends[0][1] == 1
+
+
+def test_what_it_has_so_far_ends_where_it_looked(seek):
+    rows = [f for f in frames(seek, "cowgirl", 100, 300, 600) if f[0] < 200]
+    got = worker.tracks(seek, rows, 600, {}, 200)
+    (row,) = got["rows"]
+    assert got["upto"] == 200 and len(row["scores"]) == 20 and row["blocks"] == [[100, 200]]
+    assert row["color"] == seek.ACT_INFO["cowgirl"]["colour"]
+    assert "upto" not in worker.tracks(seek, rows, 600, {})
+
+
 def test_every_row_has_a_name_of_its_own(seek):
     names = [seek.tag_names(a)[0] for a in seek.SHOWN_ACTS[1:] if a not in seek.DROPPED]
     assert len(names) == len(set(names)) <= 60
