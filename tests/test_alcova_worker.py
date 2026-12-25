@@ -183,6 +183,37 @@ def test_without_an_environment_it_still_knows_its_python(tmp_path):
     assert Path(said).is_file()
 
 
+def test_the_scene_gets_the_tags_that_reach_their_bar(seek, monkeypatch):
+    masks, given = [], []
+
+    class Frames:
+        def __init__(self, session, ffmpeg, path, length, embed, mask):
+            masks.append((embed, mask))
+
+    class Head:
+        def scores(self, rows):
+            return [[0.4, 0.9, 0.99]]
+
+    info = {"tags": ["Office", "Classroom", "Unchecked"], "bars": {"Office": {"bar": 0.5}, "Classroom": {"bar": 0.5}}, "mask": {"top": 0.1}}
+    monkeypatch.setattr(seek, "scene_info", lambda: info)
+    monkeypatch.setattr(seek, "Frames", Frames)
+    monkeypatch.setattr(seek, "scene_features", lambda frames, length, first: given.append((length, first)) or [0.0])
+    monkeypatch.setattr(seek, "scene_scorer", lambda: Head())
+    look = lambda check=lambda: None: worker.scene_tags(seek, None, "ffmpeg", "v.mp4", 600.0, 90.0, check)
+    assert look() == [{"label": "Classroom"}]
+    assert (masks, given) == ([(True, {"top": 0.1})], [(600.0, 90.0)])
+
+    # They are extra: without them the job goes on. A cancel still ends it.
+    monkeypatch.setattr(seek, "scene_scorer", lambda: 1 / 0)
+    assert look() == []
+
+    def stop():
+        raise worker.Cancelled
+
+    with pytest.raises(worker.Cancelled):
+        look(stop)
+
+
 def test_threads_follow_the_processor_unless_someone_chose():
     assert [worker.threads({}, n) for n in (1, 4, 8, 16, 64)] == [1, 1, 2, 4, 4]
     assert [worker.threads({"threads": n}, 8) for n in (0, 3, 99, "x")] == [2, 3, 16, 2]

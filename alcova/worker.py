@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Auto Seek as an Alcova plugin: looks through a video and says where each act starts.
+"""Auto Seek as an Alcova plugin: looks through a video and says where each act
+starts, and which tags fit the whole scene.
 
 It speaks Alcova's worker protocol 1, one JSON message a line, and uses the
 models and marker rules of the Stash plugin (auto_seek.py) unchanged. It gets
@@ -180,6 +181,26 @@ def tracks(seek, frames: list, length: float, refined: dict, upto: float | None 
     return {"spacing": SPACING_S, "rows": out, **({} if upto is None else {"upto": round(upto, 2)})}
 
 
+def scene_tags(seek, session, ffmpeg: str, path: str, length: float, first: float | None, check: Callable[[], None]) -> list[dict]:
+    """Places, clothes and the like: the tags of the whole scene that reach
+    their own bar, from 16 frames. They are extra, so nothing here fails a
+    job."""
+    try:
+        info = seek.scene_info()
+        if not info.get("tags"):
+            return []
+        check()
+        frames = seek.Frames(session, ffmpeg, path, length, embed=True, mask=info.get("mask"))
+        values = seek.scene_scorer().scores([seek.scene_features(frames, length, first)])[0]
+        check()
+        return [{"label": tag} for tag in seek.scene_tag_picks(dict(zip(info["tags"], values, strict=True)))]
+    except Cancelled:
+        raise
+    except Exception as error:  # noqa: BLE001
+        print(f"The scene's tags couldn't be worked out: {error}", file=sys.stderr, flush=True)
+        return []
+
+
 def size_of(settings: dict) -> str:
     size = str(settings.get("model") or "").lower()
     return size if size in ("fast", "accurate", "large") else "fast"
@@ -279,7 +300,11 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     for i in range(0, len(spans), seek.REFINE_MAX):
         tell(SCAN_SHARE, "Finding where each one starts")
         refined.update(narrow(seek, session, ffmpeg, path, length, spans[i : i + seek.REFINE_MAX], check))
-    return {"moments": moments(seek, frames, length, refined), "tracks": tracks(seek, frames, length, refined)}
+    seen = tracks(seek, frames, length, refined)
+    tell(SCAN_SHARE, "Looking at places and clothes")
+    first = min((row["first"] for row in seen["rows"] if "first" in row), default=None)
+    tags = scene_tags(seek, session, ffmpeg, path, length, first, check)
+    return {"moments": moments(seek, frames, length, refined), "tracks": seen, "tags": tags}
 
 
 def main() -> None:
