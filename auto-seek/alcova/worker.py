@@ -22,7 +22,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-for folder in (HERE, os.path.join(HERE, os.pardir, "auto-seek")):  # packaged, or in the repository
+for folder in (HERE, os.path.join(HERE, os.pardir)):  # packaged, or in the repository
     if os.path.isfile(os.path.join(folder, "auto_seek.py")):
         sys.path.insert(0, folder)
         break

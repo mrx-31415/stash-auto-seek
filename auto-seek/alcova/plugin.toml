@@ -1,7 +1,7 @@
 manifest = 1
 id = "auto-seek"
 name = "Auto Seek"
-version = "0.8.0"
+version = "0.8.0" # x-release-please-version
 protocol = 1
 command = "run"
 runtime = "python-3.12"

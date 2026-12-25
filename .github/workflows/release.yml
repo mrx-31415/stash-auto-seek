@@ -26,7 +26,7 @@ jobs:
           manifest-file: .release-please-manifest.json
 
   attach:
-    name: Attach the plugin archive to the release
+    name: Attach the plugin archives to the release
     runs-on: ubuntu-latest
     needs: release-please
     if: needs.release-please.outputs.created == 'true'
@@ -41,11 +41,13 @@ jobs:
         with:
           python-version: "3.12"
       - run: python scripts/build.py
+      - run: python scripts/build_alcova.py
       - env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: >-
           gh release upload "${{ needs.release-please.outputs.tag }}"
           dist/auto-seek.zip dist/auto-seek-index.yml
+          dist/auto-seek-alcova.zip dist/auto-seek-alcova.toml
       # The plugin hub (mrx-31415/stash-plugins) picks the release up within the
       # hour; with a HUB_DISPATCH_TOKEN secret it is told right away.
       - name: Tell the plugin hub

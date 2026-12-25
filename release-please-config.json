@@ -8,6 +8,10 @@
         {
           "type": "generic",
           "path": "auto-seek.yml"
+        },
+        {
+          "type": "generic",
+          "path": "alcova/plugin.toml"
         }
       ]
     }

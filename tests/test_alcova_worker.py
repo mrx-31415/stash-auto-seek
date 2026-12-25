@@ -6,12 +6,13 @@ import subprocess
 import sys
 import tomllib
 import zipfile
+from hashlib import sha256
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("alcova_worker", ROOT / "alcova" / "worker.py")
+SPEC = importlib.util.spec_from_file_location("alcova_worker", ROOT / "auto-seek" / "alcova" / "worker.py")
 worker = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(worker)
 
@@ -148,7 +149,7 @@ def test_narrowing_halves_the_gap_twice_and_skips_blank_frames(seek, monkeypatch
 
 def talk(*messages):
     text = "".join(json.dumps(m) + "\n" for m in messages)
-    run = subprocess.run([sys.executable, str(ROOT / "alcova" / "worker.py")], input=text, capture_output=True, text=True, timeout=30, check=True)
+    run = subprocess.run([sys.executable, str(ROOT / "auto-seek" / "alcova" / "worker.py")], input=text, capture_output=True, text=True, timeout=30, check=True)
     return [json.loads(line) for line in run.stdout.splitlines()]
 
 
@@ -162,21 +163,37 @@ def test_it_says_it_is_ready_and_answers_every_job(tmp_path):
 
 
 def test_the_package_holds_all_it_needs(tmp_path):
-    out = tmp_path / "plugin.zip"
-    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_alcova.py"), str(out)], check=True)
+    subprocess.run([sys.executable, str(ROOT / "scripts" / "build_alcova.py"), str(tmp_path)], check=True)
+    out = tmp_path / "auto-seek-alcova.zip"
     with zipfile.ZipFile(out) as z:
-        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("auto_seek.py", "gpu.py", "ort_api.py", "plugin.toml", "run", "setup.sh", "worker.py")]
+        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("LICENSE", "auto_seek.py", "gpu.py", "ort_api.py", "plugin.toml", "run", "setup.sh", "worker.py")]
         assert all(z.getinfo(f"auto-seek/{n}").external_attr >> 16 & 0o111 for n in ("run", "setup.sh")), "both can be started"
         manifest = tomllib.loads(z.read("auto-seek/plugin.toml").decode())
     assert (manifest["adds"], manifest["reads"], manifest["command"]) == (["moments"], ["scene.video"], "run")
     assert manifest["help"].keys() == manifest["settings"].keys()
+    # The list says what the package says, and names this release's own file.
+    listed = tomllib.loads((tmp_path / "auto-seek-alcova.toml").read_text("utf-8"))
+    (entry,) = listed["plugin"]
+    assert listed["source"] == 1 and entry["needs"] == manifest["protocol"]
+    assert {k: v for k, v in entry.items() if k in manifest} == {k: manifest[k] for k in ("id", "name", "version", "adds", "reads", "store", "sites", "gpu")}
+    assert entry["sha256"] == sha256(out.read_bytes()).hexdigest()
+    assert entry["file"].endswith(f"/releases/download/auto-seek-v{manifest['version']}/auto-seek-alcova.zip")
+
+
+def test_both_plugins_are_released_with_one_version():
+    released = json.loads((ROOT / ".release-please-manifest.json").read_text("utf-8"))["auto-seek"]
+    config = json.loads((ROOT / "release-please-config.json").read_text("utf-8"))["packages"]["auto-seek"]
+    for file in ("auto-seek.yml", "alcova/plugin.toml"):
+        assert file in [f["path"] for f in config["extra-files"]]
+        (line,) = [x for x in (ROOT / "auto-seek" / file).read_text("utf-8").splitlines() if "x-release-please-version" in x]
+        assert released in line, f"{file} has another version than the last release"
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="run is a shell script")
 def test_without_an_environment_it_still_knows_its_python(tmp_path):
     """Alcova clears the environment, and the model is fetched by a second Python."""
     run = tmp_path / "run"
-    run.write_bytes((ROOT / "alcova" / "run").read_bytes())
+    run.write_bytes((ROOT / "auto-seek" / "alcova" / "run").read_bytes())
     run.chmod(0o755)
     (tmp_path / "worker.py").write_text("import sys\nprint(sys.executable)\n")
     said = subprocess.run([str(run)], env={}, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
@@ -278,7 +295,7 @@ class Scores:
 
 @pytest.fixture
 def gpu(monkeypatch):
-    monkeypatch.syspath_prepend(str(ROOT / "alcova"))
+    monkeypatch.syspath_prepend(str(ROOT / "auto-seek" / "alcova"))
     monkeypatch.setattr(worker, "_card", {})
     monkeypatch.setattr(worker.importlib.util, "find_spec", lambda name: name == "onnxruntime")
     import gpu
@@ -314,7 +331,7 @@ def test_no_card_or_no_file_never_fails_a_job(seek, gpu, monkeypatch):
 
 
 def test_every_model_on_offer_is_known(seek, gpu):
-    manifest = tomllib.loads((ROOT / "alcova" / "plugin.toml").read_text(encoding="utf-8"))
+    manifest = tomllib.loads((ROOT / "auto-seek" / "alcova" / "plugin.toml").read_text(encoding="utf-8"))
     offered = [worker.size_of({"model": name}) for name in manifest["choices"]["model"]]
     assert offered == ["fast", "accurate", "large"] and set(offered) == seek.MODELS.keys() == gpu.MODELS.keys()
     assert manifest["settings"]["model"] in manifest["choices"]["model"]
