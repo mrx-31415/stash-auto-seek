@@ -214,6 +214,36 @@ def test_the_scene_gets_the_tags_that_reach_their_bar(seek, monkeypatch):
         look(stop)
 
 
+def test_where_clothes_are_seen_becomes_rows_of_the_timeline(seek, monkeypatch):
+    monkeypatch.setitem(seek.MODEL, "strip", {"path": "s", "classes": {"path": "c"}})
+    monkeypatch.setattr(seek, "strip_ready", lambda: True)
+    monkeypatch.setattr(seek, "strip_info", lambda: {"tags": ["Hat", "Boots", "Kissing"], "bars": {"Hat": {"bar": 0.5}, "Boots": {"bar": 0.8}, "Kissing": {"bar": 0.1}}})
+    monkeypatch.setattr(seek, "strip_scores", lambda rows: [[row[0], row[1], 99] for row in rows])
+    # Unread frames, and one below the bar, leave a gap. The last ends with the video.
+    seen = {0.0: [50, 79], 10.0: [90, 80], 20.0: None, 30.0: [60, 0], 40.0: [49, 0], 50.0: [70, 0]}
+    rows = worker.seen_here(seek, seen, 55.0, {"Kissing"}, 9)
+    assert rows == [
+        {"label": "Hat", "blocks": [[0.0, 20.0], [30.0, 40.0], [50.0, 55.0]], "detail": True},
+        {"label": "Boots", "blocks": [[10.0, 20.0]], "detail": True},
+    ]
+    assert [r["label"] for r in worker.seen_here(seek, seen, 55.0, {"Kissing"}, 1)] == ["Hat"], "the ones seen longest"
+    monkeypatch.setattr(seek, "strip_scores", lambda rows: 1 / 0)
+    assert worker.seen_here(seek, seen, 55.0, set(), 9) == [], "they are extra"
+    monkeypatch.setattr(seek, "strip_ready", lambda: False)
+    assert worker.seen_here(seek, seen, 55.0, set(), 9) == []
+
+
+def test_a_moment_says_what_kind_it_is_only_if_asked(seek):
+    kid, parent = next((k, p) for p, kids in seek.SUBACTS.items() for k in kids if seek.ACT_INFO[k]["use"] == "marker" and not seek.ACT_INFO[k].get("split"))
+    rows = frames(seek, parent, 100, 300, 600)
+    for t, row in rows:
+        if 100 <= t < 300:
+            row[seek.ACTS.index(kid)] = 95
+    (plain,) = worker.moments(seek, rows, 600, {})
+    (told,) = worker.moments(seek, rows, 600, {}, True)
+    assert "more" not in plain and told == {**plain, "more": [seek.tag_names(kid)[0]]}
+
+
 def test_threads_follow_the_processor_unless_someone_chose():
     assert [worker.threads({}, n) for n in (1, 4, 8, 16, 64)] == [1, 1, 2, 4, 4]
     assert [worker.threads({"threads": n}, 8) for n in (0, 3, 99, "x")] == [2, 3, 16, 2]

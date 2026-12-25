@@ -31,6 +31,7 @@ SPACING_S = 10.0
 LIVE_S = 0.4  # between two looks at what the scan has so far
 SCAN_SHARE = 0.94  # of the progress bar; the rest is narrowing the starts
 DOWNLOAD_WAIT_S = 1800
+MOST_ROWS = 60  # that Alcova takes in a timeline
 
 
 class Cancelled(Exception):
@@ -71,13 +72,14 @@ def cut(seek, ffmpeg: str, path: str, times: list[float], check: Callable[[], No
                 grabbed.cancel()
 
 
-def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[], None], tell: Callable[[float, list], None]) -> tuple[list, int]:
+def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[], None], tell: Callable[[float, list], None], embeddings: dict | None = None) -> tuple[list, int]:
     """Every grid frame's scores by the timeline head, in whole percents as
     the Stash plugin keeps them, and how many frames couldn't be read. `tell`
     hears how far it is and the frames scored so far; a frame is scored once
-    the one after it, which the head looks at too, is there."""
+    the one after it, which the head looks at too, is there. What the model
+    made of each frame ends up in `embeddings`."""
     grid = seek.timeline_grid(length, SPACING_S)
-    embeddings: dict[float, list[float] | None] = {}
+    embeddings = {} if embeddings is None else embeddings
     missing = 0
     names = seek.head_classes()
     dropped = {seek.ACTS.index(act) for act in seek.DROPPED}
@@ -133,8 +135,9 @@ def narrow(seek, session, ffmpeg: str, path: str, length: float, spans: list, ch
     return {(act, round(grid, 2)): start for act, _, start, grid in bounds}
 
 
-def moments(seek, frames: list, length: float, refined: dict) -> list[dict]:
-    """The Stash plugin's markers, as moments in Alcova's words."""
+def moments(seek, frames: list, length: float, refined: dict, more: bool = False) -> list[dict]:
+    """The Stash plugin's markers, as moments in Alcova's words. With `more`,
+    those that are of a certain kind say so with a second word."""
     rows = [(t, a) for t, a in frames]
     out = []
     for m in seek.propose_markers(frames, length, SPACING_S, refined, seek.TIMELINE["threshold"]):
@@ -145,6 +148,8 @@ def moments(seek, frames: list, length: float, refined: dict) -> list[dict]:
         found = {"label": seek.tag_names(m["act"])[0], "start": round(start, 2), "sure": round(min(1.0, sure), 2)}
         if end - start >= 0.1:
             found["end"] = round(end, 2)
+        if more and m.get("kind") and (kind := seek.tag_names(m["kind"])[0]) != found["label"]:
+            found["more"] = [kind]
         out.append(found)
     return out
 
@@ -179,6 +184,34 @@ def tracks(seek, frames: list, length: float, refined: dict, upto: float | None 
             row["first"] = round(min(length, refined.get((act, round(sure, 2)), sure)), 2)
         out.append(row)
     return {"spacing": SPACING_S, "rows": out, **({} if upto is None else {"upto": round(upto, 2)})}
+
+
+def seen_here(seek, embeddings: dict, length: float, taken: set[str], most: int) -> list[dict]:
+    """Where clothes and the like are seen, as rows of the timeline: the
+    stretches of grid frames on which a tag reaches its bar. A frame below it
+    may still show the tag, so a gap says nothing. They are extra, so nothing
+    here fails a job."""
+    try:
+        if "strip" not in seek.MODEL or not seek.strip_ready():
+            return []
+        bars = seek.strip_info().get("bars") or {}
+        tags = seek.strip_tags()
+        times = [t for t in sorted(embeddings) if embeddings[t] is not None]
+        rows: dict[str, list[list[float]]] = {}
+        for t, scores in zip(times, seek.strip_scores([embeddings[t] for t in times]), strict=True):
+            for tag, score in zip(tags, scores, strict=True):
+                if tag in taken or score < round(100 * bars[tag]["bar"]) or t >= length:
+                    continue
+                blocks = rows.setdefault(tag, [])
+                if blocks and t - blocks[-1][1] <= SPACING_S * 0.5 + 0.01:
+                    blocks[-1][1] = min(length, t + SPACING_S)
+                else:
+                    blocks.append([t, min(length, t + SPACING_S)])
+        longest = sorted(rows, key=lambda tag: -sum(b - a for a, b in rows[tag]))[:max(0, most)]
+        return [{"label": tag, "blocks": rows[tag], "detail": True} for tag in tags if tag in longest]
+    except Exception as error:  # noqa: BLE001
+        print(f"Where things are seen couldn't be worked out: {error}", file=sys.stderr, flush=True)
+        return []
 
 
 def scene_tags(seek, session, ffmpeg: str, path: str, length: float, first: float | None, check: Callable[[], None]) -> list[dict]:
@@ -291,7 +324,8 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
         shown = len(frames)
         return tell(done * SCAN_SHARE, note, tracks(seek, frames, length, {}, min(length, frames[-1][0] + SPACING_S)))
 
-    frames, missing = scan(seek, session, ffmpeg, path, length, check, so_far)
+    embeddings: dict = {}
+    frames, missing = scan(seek, session, ffmpeg, path, length, check, so_far, embeddings)
     if missing > len(seek.timeline_grid(length, SPACING_S)) / 2:
         raise ValueError("Most of the video couldn't be read")
     proposed = seek.propose_markers(frames, length, SPACING_S, {}, seek.TIMELINE["threshold"])
@@ -304,7 +338,11 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     tell(SCAN_SHARE, "Looking at places and clothes")
     first = min((row["first"] for row in seen["rows"] if "first" in row), default=None)
     tags = scene_tags(seek, session, ffmpeg, path, length, first, check)
-    return {"moments": moments(seek, frames, length, refined), "tracks": seen, "tags": tags}
+    # An Alcova from before these refuses an answer that has them.
+    knows = given.get("understands") or []
+    if "detail" in knows:
+        seen["rows"] += seen_here(seek, embeddings, length, {row["label"] for row in seen["rows"]}, MOST_ROWS - len(seen["rows"]))
+    return {"moments": moments(seek, frames, length, refined, "more" in knows), "tracks": seen, "tags": tags}
 
 
 def main() -> None:
