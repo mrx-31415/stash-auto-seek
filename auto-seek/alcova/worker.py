@@ -13,8 +13,10 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import json
+import math
 import os
 import queue
+import subprocess
 import sys
 import threading
 import time
@@ -27,7 +29,11 @@ for folder in (HERE, os.path.join(HERE, os.pardir)):  # packaged, or in the repo
         sys.path.insert(0, folder)
         break
 
-SPACING_S = 10.0
+SPACING_S = 10.0  # between two frames, unless the settings say otherwise
+PASS_BELOW_S = 5.0  # closer than this, reading on is quicker than finding each frame
+PIECE_S = 30.0  # of video that one ffmpeg reads
+PIECE_TIMEOUT_S = 300
+MOST_SCORES = 100_000  # that a timeline carries; Alcova takes a few more
 LIVE_S = 0.4  # between two looks at what the scan has so far
 SCAN_SHARE = 0.94  # of the progress bar; the rest is narrowing the starts
 DOWNLOAD_WAIT_S = 1800
@@ -72,13 +78,120 @@ def cut(seek, ffmpeg: str, path: str, times: list[float], check: Callable[[], No
                 grabbed.cancel()
 
 
-def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[], None], tell: Callable[[float, list], None], embeddings: dict | None = None) -> tuple[list, int]:
+class Pieces:
+    """Frames that lie close together, in order. Finding each one decodes the
+    video from the key frame before it, so the same stretch again and again.
+    Here ffmpeg reads on through pieces of the video and hands over the very
+    same frames. Several read at once on the processor, and one on the
+    graphics card if there is one: whoever is free takes the next piece."""
+
+    def __init__(self, seek, ffmpeg: str, path: str, times: list[float], spacing: float, readers: int, card: bool):
+        self._seek, self._ffmpeg, self._path, self._spacing = seek, ffmpeg, path, spacing
+        size = max(1, round(PIECE_S / spacing))
+        self._pieces = [times[i : i + size] for i in range(0, len(times), size)]
+        self._turn = threading.Condition()
+        self._next = self._wanted = 0
+        self._ahead = 2 * (readers + card)  # pieces kept for the model at most
+        self._done: dict[int, list[bytes | None] | Exception] = {}
+        self._running: set[subprocess.Popen] = set()
+        self._stopped = False
+        self._threads = [threading.Thread(target=self._work, args=(on_card,), daemon=True) for on_card in [False] * readers + [True] * card]
+
+    def _read(self, times: list[float], card: bool) -> list[bytes] | None:
+        """The frames at `times`, or None if they aren't all there."""
+        size, bytes_each = self._seek.ort_api.FRAME_SIZE, self._seek.ort_api.FRAME_BYTES
+        at = f"floor((t+0.0005)/{self._spacing:g})"  # which frame of the piece this one could be
+        before = at.replace("t+", "prev_selected_t+")
+        filters = [f"select='lt({at},{len(times)})*(isnan(prev_selected_t)+gt({at},{before}))'"]
+        if card:  # only the chosen ones leave the card, and are scaled as the others are
+            filters.append("hwdownload,format=nv12|p010le")
+        filters.append(f"scale={size}:{size}:force_original_aspect_ratio=increase,crop={size}:{size},setpts=N/(25*TB)")
+        command = [
+            self._ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
+            *(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"] if card else ["-threads", "2"]),
+            "-ss", f"{times[0]:.3f}", "-t", f"{len(times) * self._spacing:.3f}", "-i", self._path,
+            "-map", "0:v:0", "-an", "-sn", "-vf", ",".join(filters), "-r", "25", "-pix_fmt", "rgb24", "-f", "rawvideo", "-",
+        ]  # fmt: skip
+        with self._turn:
+            if self._stopped:
+                return None
+            child = subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            self._running.add(child)
+        try:
+            data, _ = child.communicate(timeout=PIECE_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            child.kill()
+            data, _ = child.communicate()
+        finally:
+            with self._turn:
+                self._running.discard(child)
+        if len(data) != len(times) * bytes_each:
+            return None
+        return [data[i : i + bytes_each] for i in range(0, len(data), bytes_each)]
+
+    def _work(self, card: bool) -> None:
+        while True:
+            with self._turn:
+                self._turn.wait_for(lambda: self._stopped or self._next < min(len(self._pieces), self._wanted + self._ahead) or self._next >= len(self._pieces))
+                if self._stopped or self._next >= len(self._pieces):
+                    return
+                mine, self._next = self._next, self._next + 1
+            times = self._pieces[mine]
+            try:
+                frames: list | None = self._read(times, card)
+                if frames is None and card:  # it can't read this video, so this one helps the processor
+                    card = False
+                    frames = self._read(times, card)
+                if frames is None and not self._stopped:  # the end of the video, or a gap in it: each on its own
+                    step = self._seek.FRAMES_PER_RUN
+                    frames = [f for i in range(0, len(times), step) for f in self._seek.grab_frames(self._ffmpeg, self._path, times[i : i + step])]
+            except Exception as error:  # noqa: BLE001 - raised where the frames are used
+                frames = error
+            with self._turn:
+                self._done[mine] = frames
+                self._turn.notify_all()
+
+    def read(self, check: Callable[[], None]) -> Iterator[tuple[float, bytes | None]]:
+        try:
+            for thread in self._threads:
+                thread.start()
+            for i, times in enumerate(self._pieces):
+                with self._turn:
+                    self._wanted = i
+                    self._turn.notify_all()
+                    while not self._turn.wait_for(lambda i=i: i in self._done, timeout=0.2):
+                        check()
+                    frames = self._done.pop(i)
+                if isinstance(frames, Exception):
+                    raise frames
+                check()
+                yield from zip(times, frames, strict=True)
+        finally:
+            with self._turn:
+                self._stopped = True
+                for child in self._running:
+                    child.kill()
+                self._turn.notify_all()
+
+
+def read(seek, ffmpeg: str, path: str, times: list[float], spacing: float, check: Callable[[], None]) -> Iterator[tuple[float, bytes | None]]:
+    """The frames at `times`, `spacing` apart, the quicker way."""
+    if spacing >= PASS_BELOW_S:
+        return cut(seek, ffmpeg, path, times, check)
+    cores = os.cpu_count() or 2
+    # The model needs the processor too if it has no card.
+    readers = max(1, cores * 3 // 8 if _card else cores // 4)
+    return Pieces(seek, ffmpeg, path, times, spacing, readers, bool(_card)).read(check)
+
+
+def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[], None], tell: Callable[[float, list], None], embeddings: dict | None = None, spacing: float = SPACING_S) -> tuple[list, int]:
     """Every grid frame's scores by the timeline head, in whole percents as
     the Stash plugin keeps them, and how many frames couldn't be read. `tell`
     hears how far it is and the frames scored so far; a frame is scored once
-    the one after it, which the head looks at too, is there. What the model
+    the one HEAD_S after it, which the head looks at too, is there. What the model
     made of each frame ends up in `embeddings`."""
-    grid = seek.timeline_grid(length, SPACING_S)
+    grid = seek.timeline_grid(length, spacing)
+    ahead = max(1, round(seek.HEAD_S / spacing))
     embeddings = {} if embeddings is None else embeddings
     missing = 0
     names = seek.head_classes()
@@ -100,18 +213,21 @@ def scan(seek, session, ffmpeg: str, path: str, length: float, check: Callable[[
             percents = [round(100 * v) for v in seek.all_acts(list(acts), names)]
             frames.append([t, [0 if j in dropped else v for j, v in enumerate(percents)]])
 
-    last = time.monotonic()
-    for i, (t, pixels) in enumerate(cut(seek, ffmpeg, path, grid, check)):
+    last, pause = time.monotonic(), LIVE_S
+    for i, (t, pixels) in enumerate(read(seek, ffmpeg, path, grid, spacing, check)):
         missing += pixels is None
         if pixels is None or seek.blank(pixels):
             embeddings[t] = None
         else:
             _, _, embeddings[t] = session.score_embedding(pixels, [t / length, t / 60, length / 3600])
         check()
-        if time.monotonic() - last >= LIVE_S:
-            last = time.monotonic()
-            judge(i)
+        now = time.monotonic()
+        if due := now - last >= pause:
+            judge(max(0, i + 1 - ahead))
         tell((i + 1) / len(grid), frames)
+        if due:  # many frames take longer to show, which mustn't hold up the scan
+            last = time.monotonic()
+            pause = LIVE_S * max(1, 10 * (last - now) / 0.4)
     judge(len(grid))
     return frames, missing
 
@@ -135,12 +251,12 @@ def narrow(seek, session, ffmpeg: str, path: str, length: float, spans: list, ch
     return {(act, round(grid, 2)): start for act, _, start, grid in bounds}
 
 
-def moments(seek, frames: list, length: float, refined: dict, more: bool = False) -> list[dict]:
+def moments(seek, frames: list, length: float, refined: dict, more: bool = False, spacing: float = SPACING_S) -> list[dict]:
     """The Stash plugin's markers, as moments in Alcova's words. With `more`,
     those that are of a certain kind say so with a second word."""
     rows = [(t, a) for t, a in frames]
     out = []
-    for m in seek.propose_markers(frames, length, SPACING_S, refined, seek.TIMELINE["threshold"]):
+    for m in seek.propose_markers(frames, length, spacing, refined, seek.TIMELINE["threshold"]):
         sure = seek.start_strength(rows, m["act"], m["grid"])
         if m["doubt"]:
             sure = min(sure, 0.49)  # likely the build-up: shown, but not chosen
@@ -154,16 +270,16 @@ def moments(seek, frames: list, length: float, refined: dict, more: bool = False
     return out
 
 
-def tracks(seek, frames: list, length: float, refined: dict, upto: float | None = None) -> dict:
+def tracks(seek, frames: list, length: float, refined: dict, upto: float | None = None, spacing: float = SPACING_S) -> dict:
     """The timeline: each act that shows somewhere, with its blocks, its
     score on every grid frame (-1: blank) and where it first clearly starts.
     While the scan runs, `upto` is the end of what it has looked at."""
     rows = [(t, a) for t, a in frames]
     threshold = seek.TIMELINE["threshold"]
     by_time = dict(rows)
-    grid = [t for t in seek.timeline_grid(length, SPACING_S) if upto is None or t < upto]
+    grid = [t for t in seek.timeline_grid(length, spacing) if upto is None or t < upto]
     blocks: dict[str, list[list[float]]] = {}
-    for act, a, b, *_ in sorted(seek.act_blocks(rows, length, SPACING_S, threshold), key=lambda f: f[1]):
+    for act, a, b, *_ in sorted(seek.act_blocks(rows, length, spacing, threshold), key=lambda f: f[1]):
         mine, a, b = blocks.setdefault(act, []), max(0.0, a), min(b, length)
         if mine and a <= mine[-1][1]:
             mine[-1][1] = max(mine[-1][1], b)
@@ -183,7 +299,12 @@ def tracks(seek, frames: list, length: float, refined: dict, upto: float | None 
             sure = next((t for t, s in rows if a <= t < b and seek.act_score(act, s) / 100 >= threshold), a)
             row["first"] = round(min(length, refined.get((act, round(sure, 2)), sure)), 2)
         out.append(row)
-    return {"spacing": SPACING_S, "rows": out, **({} if upto is None else {"upto": round(upto, 2)})}
+    # A long video looked at closely has more scores than Alcova takes: then the highest of a few stands for them.
+    each = max(1, math.ceil(sum(len(row["scores"]) for row in out) / MOST_SCORES))
+    if each > 1:
+        for row in out:
+            row["scores"] = [max(row["scores"][i : i + each]) for i in range(0, len(row["scores"]), each)]
+    return {"spacing": spacing * each, "rows": out, **({} if upto is None else {"upto": round(upto, 2)})}
 
 
 def seen_here(seek, embeddings: dict, length: float, taken: set[str], most: int) -> list[dict]:
@@ -196,7 +317,8 @@ def seen_here(seek, embeddings: dict, length: float, taken: set[str], most: int)
             return []
         bars = seek.strip_info().get("bars") or {}
         tags = seek.strip_tags()
-        times = [t for t in sorted(embeddings) if embeddings[t] is not None]
+        # As far apart as its bars were set for.
+        times = [t for t in sorted(embeddings) if embeddings[t] is not None and t % SPACING_S == 0]
         rows: dict[str, list[list[float]]] = {}
         for t, scores in zip(times, seek.strip_scores([embeddings[t] for t in times]), strict=True):
             for tag, score in zip(tags, scores, strict=True):
@@ -237,6 +359,15 @@ def scene_tags(seek, session, ffmpeg: str, path: str, length: float, first: floa
 def size_of(settings: dict) -> str:
     size = str(settings.get("model") or "").lower()
     return size if size in ("fast", "accurate", "large") else "fast"
+
+
+def spacing_of(settings: dict) -> float:
+    """Seconds between two frames, from a choice such as "2 seconds"."""
+    try:
+        chosen = float(str(settings.get("look_every") or "").split()[0])
+    except (IndexError, ValueError):
+        return SPACING_S
+    return chosen if chosen in (1, 2, 5, 10) else SPACING_S  # HEAD_S has to be a multiple
 
 
 def threads(settings: dict, cores: int) -> int:
@@ -315,6 +446,7 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     ffmpeg = find_ffmpeg(seek, settings)
     seek.FFMPEG_SLOTS = max(4, min(8, (os.cpu_count() or 2) // 2))
     note = "Looking through the video" + (" with the graphics card" if _card and settings.get("graphics_card", True) else "")
+    spacing = spacing_of(settings)
     shown = 0
 
     def so_far(done: float, frames: list) -> None:
@@ -322,19 +454,19 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
         if len(frames) == shown:
             return tell(done * SCAN_SHARE, note)
         shown = len(frames)
-        return tell(done * SCAN_SHARE, note, tracks(seek, frames, length, {}, min(length, frames[-1][0] + SPACING_S)))
+        return tell(done * SCAN_SHARE, note, tracks(seek, frames, length, {}, min(length, frames[-1][0] + spacing), spacing))
 
     embeddings: dict = {}
-    frames, missing = scan(seek, session, ffmpeg, path, length, check, so_far, embeddings)
-    if missing > len(seek.timeline_grid(length, SPACING_S)) / 2:
+    frames, missing = scan(seek, session, ffmpeg, path, length, check, so_far, embeddings, spacing)
+    if missing > len(seek.timeline_grid(length, spacing)) / 2:
         raise ValueError("Most of the video couldn't be read")
-    proposed = seek.propose_markers(frames, length, SPACING_S, {}, seek.TIMELINE["threshold"])
+    proposed = seek.propose_markers(frames, length, spacing, {}, seek.TIMELINE["threshold"])
     spans = [(m["act"], m["lo"], m["grid"]) for m in proposed if m["lo"] is not None and m["grid"] - m["lo"] > 1]
     refined = {}
     for i in range(0, len(spans), seek.REFINE_MAX):
         tell(SCAN_SHARE, "Finding where each one starts")
         refined.update(narrow(seek, session, ffmpeg, path, length, spans[i : i + seek.REFINE_MAX], check))
-    seen = tracks(seek, frames, length, refined)
+    seen = tracks(seek, frames, length, refined, spacing=spacing)
     tell(SCAN_SHARE, "Looking at places and clothes")
     first = min((row["first"] for row in seen["rows"] if "first" in row), default=None)
     tags = scene_tags(seek, session, ffmpeg, path, length, first, check)
@@ -342,7 +474,7 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     knows = given.get("understands") or []
     if "detail" in knows:
         seen["rows"] += seen_here(seek, embeddings, length, {row["label"] for row in seen["rows"]}, MOST_ROWS - len(seen["rows"]))
-    return {"moments": moments(seek, frames, length, refined, "more" in knows), "tracks": seen, "tags": tags}
+    return {"moments": moments(seek, frames, length, refined, "more" in knows, spacing), "tracks": seen, "tags": tags}
 
 
 def main() -> None:

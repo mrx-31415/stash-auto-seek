@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import tomllib
@@ -336,3 +337,84 @@ def test_every_model_on_offer_is_known(seek, gpu):
     assert offered == ["fast", "accurate", "large"] and set(offered) == seek.MODELS.keys() == gpu.MODELS.keys()
     assert manifest["settings"]["model"] in manifest["choices"]["model"]
     assert worker.size_of({}) == "fast"
+
+
+def test_how_closely_it_looks_is_a_choice_the_head_can_use(seek):
+    manifest = tomllib.loads((ROOT / "auto-seek" / "alcova" / "plugin.toml").read_text())
+    offered = [worker.spacing_of({"look_every": choice}) for choice in manifest["choices"]["look_every"]]
+    assert offered == [10, 5, 2, 1] and all(seek.HEAD_S % s == 0 for s in offered)
+    assert [worker.spacing_of({"look_every": v}) for v in (None, "", "3 seconds", "often", manifest["settings"]["look_every"])] == [10] * 5
+
+
+def test_looking_closely_scores_each_frame_with_those_ten_seconds_away(seek, monkeypatch):
+    class Session:
+        def score_embedding(self, pixels, extra):
+            return None, None, [float(int.from_bytes(pixels, "big"))]
+
+    seen = []
+
+    class Head:
+        def scores(self, rows):
+            seen.extend(rows)
+            return [[0.5]] * len(rows)
+
+    monkeypatch.setattr(worker, "read", lambda seek, ffmpeg, path, times, spacing, check: ((t, int(t).to_bytes(2, "big")) for t in times))
+    monkeypatch.setattr(seek, "blank", lambda pixels: False)
+    monkeypatch.setattr(seek, "head_scorer", lambda: Head())
+    monkeypatch.setattr(seek, "head_classes", lambda: ["a"])
+    monkeypatch.setattr(seek, "all_acts", lambda acts, names: [acts[0]] * len(seek.ACTS))
+    for every in (0, 1e9):  # shown as it goes, or only at the end
+        seen.clear()
+        monkeypatch.setattr(worker, "LIVE_S", every)
+        frames, _ = worker.scan(seek, Session(), "", "", 61, lambda: None, lambda done, frames: None, None, 2.0)
+        assert [t for t, _ in frames] == [float(t) for t in range(0, 60, 2)]
+        assert [row[0] for row in seen] == [t for t, _ in frames]
+        for t, mean in seen:
+            before, after = t - 10 if t >= 10 else t, t + 10 if t + 10 < 60 else t
+            assert mean == pytest.approx((before + t + after) / 3)
+
+
+@pytest.fixture
+def video(tmp_path):
+    """Three seconds more than a minute, each frame of its own brightness,
+    with key frames far apart."""
+    path = tmp_path / "v.mp4"
+    if not (ffmpeg := shutil.which("ffmpeg")):
+        pytest.skip("needs ffmpeg")
+    source = "testsrc2=size=320x240:rate=24000/1001:duration=63"
+    subprocess.run([ffmpeg, "-v", "error", "-f", "lavfi", "-i", source, "-c:v", "mpeg4", "-g", "120", str(path)], check=True)
+    return ffmpeg, str(path)
+
+
+@pytest.mark.parametrize(("spacing", "card"), [(1.0, False), (2.0, False), (2.0, True)])
+def test_reading_on_gives_the_very_same_frames(seek, video, spacing, card):
+    """`card`: where there is none the reader for it goes on without."""
+    ffmpeg, path = video
+    times = seek.timeline_grid(66, spacing)  # the last ones are after the end
+    one_by_one = [f for t in times for f in seek.grab_frames(ffmpeg, path, [t])]
+    got = list(worker.Pieces(seek, ffmpeg, path, times, spacing, 2, card).read(lambda: None))
+    assert [t for t, _ in got] == times
+    assert [f for _, f in got] == one_by_one
+    assert len({f for f in one_by_one if f}) > 60 / spacing and one_by_one[-1] is None
+
+
+def test_a_stop_ends_the_readers(seek, video):
+    ffmpeg, path = video
+    pieces = worker.Pieces(seek, ffmpeg, path, seek.timeline_grid(63, 1.0), 1.0, 2, False)
+
+    def stop():
+        raise worker.Cancelled
+
+    with pytest.raises(worker.Cancelled):
+        list(pieces.read(stop))
+    for thread in pieces._threads:
+        thread.join(10)
+    assert not any(t.is_alive() for t in pieces._threads) and not pieces._running
+
+
+def test_a_long_timeline_keeps_to_what_alcova_takes(seek, monkeypatch):
+    rows = frames(seek, "cowgirl", 100, 300, 600)
+    monkeypatch.setattr(worker, "MOST_SCORES", 30)
+    got = worker.tracks(seek, rows, 600, {})
+    (row,) = got["rows"]
+    assert (got["spacing"], len(row["scores"])) == (20, 30) and row["scores"][4:7] == [0, 95, 95]

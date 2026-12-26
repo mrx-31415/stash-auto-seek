@@ -15,15 +15,18 @@ gpu = true
 
 [settings]
 model = "Fast"
+look_every = "10 seconds"
 graphics_card = true
 threads = 0
 ffmpeg = ""
 
 [choices]
 model = ["Fast", "Accurate", "Large"]
+look_every = ["10 seconds", "5 seconds", "2 seconds", "1 second"]
 
 [help]
 model = "Larger ones find more, and are several times slower on the processor. On a graphics card all three are fast"
+look_every = "Closer shows more exactly what happens when, and takes longer: up to several times, depending on the computer"
 graphics_card = "Use an NVIDIA card on a worker machine that has one. Without one it uses the processor"
 threads = "Processor threads for the model. 0 picks them by the processor"
 ffmpeg = "Path of ffmpeg, if it isn't found by itself"
