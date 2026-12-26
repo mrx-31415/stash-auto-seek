@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.9.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.8.0...auto-seek-v0.9.0) (2026-12-26)
+
+
+### Features
+
+* Auto Seek as an Alcova plugin that finds moments ([#55](https://github.com/mrx-31415/stash-auto-seek/issues/55)) ([355e5b0](https://github.com/mrx-31415/stash-auto-seek/commit/355e5b0537123f9dfee6fe3015b2376300dd9e71))
+* choose how closely Auto Seek looks in Alcova ([#56](https://github.com/mrx-31415/stash-auto-seek/issues/56)) ([36cf94f](https://github.com/mrx-31415/stash-auto-seek/commit/36cf94f07fd9decb1ee4473d4c37aa1a3faa386b))
+* try which model and spacing suit the hardware in Alcova ([#58](https://github.com/mrx-31415/stash-auto-seek/issues/58)) ([0615c06](https://github.com/mrx-31415/stash-auto-seek/commit/0615c06fc6e6eaa442e7779346bd6d00b390dcfb))
+
 ## [0.8.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.7.0...auto-seek-v0.8.0) (2026-12-22)
 
 
