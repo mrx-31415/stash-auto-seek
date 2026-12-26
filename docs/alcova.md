@@ -34,6 +34,11 @@ A graphics card uses files of its own.
 
 A plugin is a program with the server's own rights. Name only sources you trust.
 
+**How closely it looks** is a setting: one frame every 10, 5, 2 or 1 seconds. Closer follows what
+happens more exactly, and takes longer. On a graphics card one a second took two to three times as
+long as one every ten in our tests, about a minute for a 36-minute video in 1080p. Without one it
+can take many times as long. Something still has to last a while to become a moment.
+
 **Where it runs** is under its settings. On a worker machine it sets up what it needs by
 itself, and uses an NVIDIA graphics card of the GTX 16 or RTX 20 series or newer (about
 2.4 GB more to fetch). The video is copied there for the scan and deleted afterwards.
