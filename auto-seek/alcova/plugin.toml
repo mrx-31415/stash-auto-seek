@@ -12,6 +12,8 @@ reads = ["scene.video"]
 store = "2 GB"
 sites = ["huggingface.co", "github.com", "pypi.org", "files.pythonhosted.org"]
 gpu = true
+# It can measure how fast each choice is on the computer it runs on.
+trial = true
 
 [settings]
 model = "Fast"

@@ -418,3 +418,58 @@ def test_a_long_timeline_keeps_to_what_alcova_takes(seek, monkeypatch):
     got = worker.tracks(seek, rows, 600, {})
     (row,) = got["rows"]
     assert (got["spacing"], len(row["scores"])) == (20, 30) and row["scores"][4:7] == [0, 95, 95]
+
+
+def costs(*seconds):
+    names = [(m, f"{s} second{'s' if s > 1 else ''}") for m in ("Fast", "Accurate", "Large") for s in (10, 5, 2, 1)]
+    return [{"settings": {"model": m, "look_every": s}, "seconds": n} for (m, s), n in zip(names, seconds, strict=False)]
+
+
+def test_it_suggests_the_largest_model_that_is_done_soon():
+    # A fast card, a slower one, a processor, and one where nothing is soon.
+    assert worker.suggested(costs(40, 60, 50, 60, 40, 60, 60, 80, 45, 70, 80, 92)) == 11
+    assert worker.suggested(costs(40, 60, 50, 60, 40, 60, 60, 80, 90, 180, 200, 400)) == 8
+    assert worker.suggested(costs(60, 119, 300, 500, 200, 400, 900, 1800)) == 1
+    assert worker.suggested(costs(1500, 3000, 4000, 8000)) == 0
+
+
+def test_the_try_measures_every_choice_and_never_goes_back(seek, video, gpu, monkeypatch):
+    told, session = [], Scores("any")
+    monkeypatch.setattr(worker, "files_ready", lambda seek, settings, check, tell: tell(0.0, "Fetching the model") or session)
+    monkeypatch.setattr(worker, "on_card", lambda seek, settings, processor, tell: processor)
+    monkeypatch.setattr(worker, "TRY_S", 0.2)
+    monkeypatch.setattr(worker, "TRY_CLOSE_S", 0.2)
+    given = {"kind": "trial", "video": video[1], "length": 63.0, "store": seek.DATA_DIR}
+    got = worker.trial(given, {"model": "Large"}, lambda: None, lambda done, note: told.append((done, note)))
+    offered = tomllib.loads((ROOT / "auto-seek/alcova/plugin.toml").read_text())["choices"]
+    assert {(o["settings"]["model"], o["settings"]["look_every"]) for o in got["options"]} == {(m, s) for m in offered["model"] for s in offered["look_every"]}
+    assert got["with"] == "the processor" and all(o["seconds"] > 0 for o in got["options"])
+    assert [d for d, _ in told] == sorted(d for d, _ in told), "Alcova stops a plugin whose progress goes back"
+    with pytest.raises(ValueError, match="at least a minute"):
+        worker.trial({**given, "length": 30}, {}, lambda: None, lambda *_: None)
+
+
+def test_a_slow_computer_is_spared_the_larger_models(seek, monkeypatch):
+    monkeypatch.setattr(worker, "files_ready", lambda *_: Scores("any"))
+    monkeypatch.setattr(worker, "on_card", lambda seek, settings, processor, tell: processor)
+    monkeypatch.setattr(worker, "find_ffmpeg", lambda *_: "ffmpeg")
+    monkeypatch.setattr(worker, "pace", lambda *a, **k: 0.5)
+    got = worker.trial({"video": "x", "length": 600, "store": seek.DATA_DIR}, {}, lambda: None, lambda *_: None)
+    assert {o["settings"]["model"] for o in got["options"]} == {"Fast"} and got["suggested"] == 0
+
+
+def test_a_try_keeps_every_model_until_the_next_scan(seek, monkeypatch):
+    monkeypatch.setattr(worker, "_card", {"models/card.onnx": object()})
+    models = Path(seek.FILES_DIR) / "models"
+    models.mkdir(parents=True)
+    used = seek.MODEL["path"]
+    for path in (used, "models/card.onnx", "models/other.onnx"):
+        (Path(seek.FILES_DIR) / path).write_text("x")
+    known = {used: "1", "models/card.onnx": "2", "models/other.onnx": "3"}
+    seek.write_json(seek.VERIFIED_PATH, known)
+    worker.tidy(seek)
+    assert (models / "other.onnx").exists(), "without a try before, nothing is looked at"
+    Path(seek.KEEP_PATH).touch()
+    worker.tidy(seek)
+    assert sorted(p.name for p in models.iterdir()) == sorted([Path(used).name, "card.onnx"])
+    assert set(seek.read_json(seek.VERIFIED_PATH, {})) == {used, "models/card.onnx"} and not Path(seek.KEEP_PATH).exists()
