@@ -1,0 +1,29 @@
+manifest = 1
+id = "auto-seek"
+name = "Auto Seek"
+version = "0.8.0" # x-release-please-version
+protocol = 1
+command = "run"
+runtime = "python-3.12"
+# On a worker machine: what an NVIDIA card needs, and ffmpeg where there is none.
+setup = "setup.sh"
+adds = ["moments"]
+reads = ["scene.video"]
+store = "2 GB"
+sites = ["huggingface.co", "github.com", "pypi.org", "files.pythonhosted.org"]
+gpu = true
+
+[settings]
+model = "Fast"
+graphics_card = true
+threads = 0
+ffmpeg = ""
+
+[choices]
+model = ["Fast", "Accurate", "Large"]
+
+[help]
+model = "Larger ones find more, and are several times slower on the processor. On a graphics card all three are fast"
+graphics_card = "Use an NVIDIA card on a worker machine that has one. Without one it uses the processor"
+threads = "Processor threads for the model. 0 picks them by the processor"
+ffmpeg = "Path of ffmpeg, if it isn't found by itself"

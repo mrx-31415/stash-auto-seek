@@ -14,6 +14,8 @@ timeline, its settings, the background task, and what to do when something goes
 wrong. For the overview, see the
 [Auto Seek page]({{ '/' | relative_url }}).
 
+Using Alcova instead of Stash? See [Auto Seek for Alcova]({{ '/alcova/' | relative_url }}).
+
 ## Install
 
 Auto Seek is a separate plugin from Curator and works without it. It needs

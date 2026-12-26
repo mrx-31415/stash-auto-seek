@@ -1,0 +1,7 @@
+#!/bin/sh
+# Alcova starts this without arguments or environment, in a folder of the plugin's.
+# Without a PATH, Python doesn't know where it is itself, and it starts another one to fetch the model.
+export PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}"
+here=$(cd "$(dirname "$0")" && pwd)
+[ -x "$here/venv/bin/python" ] && exec "$here/venv/bin/python" -u "$here/worker.py"
+exec python3 -u "$here/worker.py"

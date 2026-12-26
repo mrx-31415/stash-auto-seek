@@ -25,6 +25,7 @@ jobs:
       - run: for f in */*.js; do node --check "$f"; done
       - run: python -m pytest -q tests --ignore=tests/integration
       - run: python scripts/build.py --dev
+      - run: python scripts/build_alcova.py
 
   integration:
     # A throwaway Stash in Docker with the plugin built from this commit, one
