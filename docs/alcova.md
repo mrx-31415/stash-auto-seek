@@ -44,8 +44,8 @@ How long a scene takes depends on the computer far more than on anything else. *
 the plugin's settings, measures it: with one of your videos it goes through each model and
 each distance between frames for up to 20 seconds, on the computer Auto Seek runs on. It then says how long
 an hour of video takes, and suggests the largest model that needs less than two minutes for it,
-looking as closely as it can within that time. **Use this** takes the suggestion, and
-**All it tried** has the others.
+looking as closely as it can within that time. **Use this** takes the suggestion. The table below it
+has all the times: select one to use that choice instead.
 
 All three models are fetched for it, 0.7 GB, or 1.7 GB with a graphics card. On a slow computer it stops before the larger ones.
 The next scan deletes those that aren't used. Other programs that use the graphics card at the same time make it look slower than it is.
