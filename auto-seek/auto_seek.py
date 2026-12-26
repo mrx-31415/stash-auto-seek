@@ -775,6 +775,9 @@ def unpack(entry: dict, archive: str) -> None:
     os.replace(staging, target)
 
 
+KEEP_PATH = os.path.join(DATA_DIR, "keep-all")  # there while every model size is tried
+
+
 def remove_unused(verified: dict) -> None:
     """Delete downloads an earlier version pinned (an older model, or the
     other model size), so a switch doesn't leave 120 MB or more behind."""
@@ -826,7 +829,8 @@ def download() -> None:
                 raise RuntimeError(f"Couldn't download {what} ({error})") from error
             verified[entry["path"]] = entry["sha256"]
             write_json(VERIFIED_PATH, verified)
-        remove_unused(verified)
+        if not os.path.exists(KEEP_PATH):
+            remove_unused(verified)
         write_json(STATE_PATH, {"state": "ready", "received": 0, "updated_at": now()})
     except Exception as error:  # reported to the UI through status()
         write_json(

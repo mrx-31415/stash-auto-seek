@@ -38,6 +38,15 @@ LIVE_S = 0.4  # between two looks at what the scan has so far
 SCAN_SHARE = 0.94  # of the progress bar; the rest is narrowing the starts
 DOWNLOAD_WAIT_S = 1800
 MOST_ROWS = 60  # that Alcova takes in a timeline
+HOUR_S = 3600
+TRY_S = 8.0  # that one speed is measured at most, with frames far apart
+TRY_FAR = 60  # frames far apart
+# Read closely, starting up takes a few seconds. In 8 seconds that made it look half as slow again as
+# a whole scan is, and over ten minutes of video it came within 4%.
+TRY_NEAR_S = 600
+TRY_CLOSE_S = 20.0
+SOON_S = 120  # for an hour of video: what is suggested stays below this
+SLOW_S = 1200  # with a model this slow, larger ones aren't fetched
 
 
 class Cancelled(Exception):
@@ -435,6 +444,17 @@ def on_card(seek, settings: dict, processor, tell: Callable[[float, str], None])
         return processor
 
 
+def tidy(seek) -> None:
+    """After a try: the models that aren't used take over a gigabyte."""
+    if not os.path.exists(seek.KEEP_PATH):
+        return
+    os.remove(seek.KEEP_PATH)
+    verified = seek.read_json(seek.VERIFIED_PATH, {})
+    used = {path: verified.pop(path) for path in _card if path in verified}
+    seek.remove_unused(verified)
+    seek.write_json(seek.VERIFIED_PATH, {**verified, **used})
+
+
 def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[..., None]) -> dict:
     path, length = given["video"], float(given["length"])
     if length < 2:
@@ -443,6 +463,7 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     seek.choose(size_of(settings))
     session = files_ready(seek, settings, check, tell)
     session = on_card(seek, settings, session, tell)
+    tidy(seek)
     ffmpeg = find_ffmpeg(seek, settings)
     seek.FFMPEG_SLOTS = max(4, min(8, (os.cpu_count() or 2) // 2))
     note = "Looking through the video" + (" with the graphics card" if _card and settings.get("graphics_card", True) else "")
@@ -475,6 +496,84 @@ def look(given: dict, settings: dict, check: Callable[[], None], tell: Callable[
     if "detail" in knows:
         seen["rows"] += seen_here(seek, embeddings, length, {row["label"] for row in seen["rows"]}, MOST_ROWS - len(seen["rows"]))
     return {"moments": moments(seek, frames, length, refined, "more" in knows, spacing), "tracks": seen, "tags": tags}
+
+
+def pace(seek, session, ffmpeg: str, path: str, length: float, spacing: float, check: Callable[[], None], clock: Callable[[], float] = time.monotonic) -> float:
+    """Seconds that a second of video takes, reading and scoring its frames
+    as a scan does. It begins a fifth into the video, after any intro."""
+    begin = min(length / 5, 600)
+    near = min(TRY_NEAR_S, length - 1 - begin)
+    # Far apart each frame is found on its own: where they are doesn't matter, so a short video will do.
+    step, count = (spacing, int(near / spacing)) if spacing < PASS_BELOW_S else (min(spacing, near / TRY_FAR), TRY_FAR)
+    times = [round(begin + i * step, 2) for i in range(max(2, count))]
+    most = TRY_CLOSE_S if spacing < PASS_BELOW_S else TRY_S
+    started, done = clock(), 0
+    for t, pixels in read(seek, ffmpeg, path, times, spacing, check):
+        if pixels is not None:
+            done += 1
+            session.score_embedding(pixels, [t / length, t / 60, length / HOUR_S])
+        check()
+        if done >= 2 and clock() - started >= most:
+            break
+    if done < 2:
+        raise ValueError("The video couldn't be read")
+    return (clock() - started) / (done * spacing)
+
+
+def suggested(options: list[dict]) -> int:
+    """The largest model that is done soon, looking as closely as it then
+    can. Where nothing is, the quickest."""
+    soon = [i for i, option in enumerate(options) if option["seconds"] <= SOON_S]
+    if not soon:
+        return min(range(len(options)), key=lambda i: options[i]["seconds"])
+    sizes = [option["settings"]["model"] for option in options]
+    largest = sizes[soon[-1]]  # they come from small to large
+    return min((i for i in soon if sizes[i] == largest), key=lambda i: spacing_of(options[i]["settings"]))
+
+
+def trial(given: dict, settings: dict, check: Callable[[], None], tell: Callable[..., None]) -> dict:
+    """How long an hour of video takes on this computer with each choice, and
+    which one to take. Nothing is looked for in the video."""
+    path, length = given["video"], float(given["length"])
+    if length < 60:
+        raise ValueError("It needs a video of at least a minute")
+    seek = load(given["store"])
+    ffmpeg = find_ffmpeg(seek, settings)
+    seek.FFMPEG_SLOTS = max(4, min(8, (os.cpu_count() or 2) // 2))
+    options, card = [], False
+    # All sizes stay until the next scan: whichever is chosen then is here already.
+    os.makedirs(seek.DATA_DIR, exist_ok=True)
+    with open(seek.KEEP_PATH, "w", encoding="utf-8"):
+        pass
+    sizes = ("Fast", "Accurate", "Large")
+    for n, size in enumerate(sizes):
+        chosen = {**settings, "model": size}
+        so_far = n / len(sizes)
+        seek.choose(size_of(chosen))
+
+        def fetching(_: float, note: str, at: float = so_far, size: str = size) -> None:
+            tell(at, f"Fetching the {size.lower()} model")
+
+        session = on_card(seek, chosen, files_ready(seek, chosen, check, fetching), fetching)
+        card = bool(_card) and bool(settings.get("graphics_card", True))
+        doing = [so_far, f"Trying the {size.lower()} model"]
+
+        def going(doing: list = doing) -> None:
+            check()
+            tell(*doing)  # it says that it still works, as a slow computer takes long for a few frames
+
+        tell(*doing)
+        # The first one takes longer, as everything is set up for it then.
+        session.score_embedding(bytes(range(256)) * (3 * 224 * 224 // 256), [0.0, 0.0, length / HOUR_S])
+        far = pace(seek, session, ffmpeg, path, length, 10, going)
+        costs = {10: far, 5: far * 2}  # each frame is found on its own with both
+        for i, spacing in enumerate((2, 1), 1):
+            doing[:] = [so_far + i / 3 / len(sizes), f"Trying the {size.lower()} model, looking closely"]
+            costs[spacing] = pace(seek, session, ffmpeg, path, length, spacing, going)
+        options += [{"settings": {"model": size, "look_every": f"{s} second{'s' if s > 1 else ''}"}, "seconds": round(cost * HOUR_S, 1)} for s, cost in costs.items()]
+        if far * HOUR_S > SLOW_S:
+            break
+    return {"with": "the graphics card" if card else "the processor", "options": options, "suggested": suggested(options)}
 
 
 def main() -> None:
@@ -514,7 +613,8 @@ def main() -> None:
                 say({"type": "progress", "job": job, "done": round(done, 3), "note": note, **({"tracks": seen} if seen else {})})
 
         try:
-            say({"type": "result", "job": job, **look(message["input"], message.get("settings") or {}, check, tell)})
+            work = trial if message["input"].get("kind") == "trial" else look
+            say({"type": "result", "job": job, **work(message["input"], message.get("settings") or {}, check, tell)})
         except Cancelled:
             say({"type": "cancelled", "job": job})
         except Exception as error:  # noqa: BLE001 - said to Alcova, which shows it
