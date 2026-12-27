@@ -25,8 +25,11 @@ REPO = "https://github.com/mrx-31415/stash-auto-seek"
 NAME = "auto-seek-alcova"
 FILES = {
     "plugin.toml": PLUGIN / "alcova" / "plugin.toml",
+    # Alcova takes the scripts of the shell on Linux and Mac, and those beside them in Python on Windows.
     "run": PLUGIN / "alcova" / "run",
+    "run.py": PLUGIN / "alcova" / "run.py",
     "setup.sh": PLUGIN / "alcova" / "setup.sh",
+    "setup.py": PLUGIN / "alcova" / "setup.py",
     "gpu.py": PLUGIN / "alcova" / "gpu.py",
     "worker.py": PLUGIN / "alcova" / "worker.py",
     "auto_seek.py": PLUGIN / "auto_seek.py",
@@ -34,8 +37,7 @@ FILES = {
     "LICENSE": ROOT / "LICENSE",
 }
 ABOUT = "Goes through a scene's video and shows what happens when: a timeline, moments and tags to add, and where the intro ends."
-# Where run, a shell script, and the model's runtime both work.
-SYSTEMS = ["linux-x86_64", "linux-aarch64", "macos-aarch64"]
+SYSTEMS = ["linux-x86_64", "linux-aarch64", "macos-aarch64", "windows-x86_64"]
 
 
 def package(out: Path) -> None:

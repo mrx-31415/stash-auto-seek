@@ -35,8 +35,8 @@ long as one every ten in our tests, about a minute for a 36-minute video in 1080
 can take many times as long. Something still has to last a while to become a moment.
 
 **Where it runs** is under its settings. On a worker machine it sets up what it needs by
-itself, and uses an NVIDIA graphics card of the GTX 16 or RTX 20 series or newer (about
-2.4 GB more to fetch). The video is copied there for the scan and deleted afterwards.
+itself, and uses an NVIDIA graphics card of the GTX 16 or RTX 20 series or newer on Linux and Windows
+(about 2.4 GB more to fetch). Windows and Mac workers are in beta, and need an Alcova newer than 0.3.0. The video is copied there for the scan and deleted afterwards.
 
 ## What suits your hardware
 
