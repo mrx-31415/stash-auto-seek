@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.9.0...auto-seek-v0.10.0) (2026-12-27)
+
+
+### Features
+
+* run on Windows worker machines in Alcova (beta) ([#59](https://github.com/mrx-31415/stash-auto-seek/issues/59)) ([4521381](https://github.com/mrx-31415/stash-auto-seek/commit/4521381319a15edd191894cf41dbe269ad51fbb2))
+
 ## [0.9.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.8.0...auto-seek-v0.9.0) (2026-12-26)
 
 
