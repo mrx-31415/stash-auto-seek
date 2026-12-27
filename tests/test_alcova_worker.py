@@ -167,7 +167,7 @@ def test_the_package_holds_all_it_needs(tmp_path):
     subprocess.run([sys.executable, str(ROOT / "scripts" / "build_alcova.py"), str(tmp_path)], check=True)
     out = tmp_path / "auto-seek-alcova.zip"
     with zipfile.ZipFile(out) as z:
-        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("LICENSE", "auto_seek.py", "gpu.py", "ort_api.py", "plugin.toml", "run", "setup.sh", "worker.py")]
+        assert sorted(z.namelist()) == ["auto-seek/" + n for n in ("LICENSE", "auto_seek.py", "gpu.py", "ort_api.py", "plugin.toml", "run", "run.py", "setup.py", "setup.sh", "worker.py")]
         assert all(z.getinfo(f"auto-seek/{n}").external_attr >> 16 & 0o111 for n in ("run", "setup.sh")), "both can be started"
         manifest = tomllib.loads(z.read("auto-seek/plugin.toml").decode())
     assert (manifest["adds"], manifest["reads"], manifest["command"]) == (["moments"], ["scene.video"], "run")
@@ -199,6 +199,13 @@ def test_without_an_environment_it_still_knows_its_python(tmp_path):
     (tmp_path / "worker.py").write_text("import sys\nprint(sys.executable)\n")
     said = subprocess.run([str(run)], env={}, capture_output=True, text=True, timeout=30, check=True).stdout.strip()
     assert Path(said).is_file()
+
+
+def test_the_start_for_windows_runs_the_same_program(tmp_path):
+    (tmp_path / "run.py").write_bytes((ROOT / "auto-seek" / "alcova" / "run.py").read_bytes())
+    (tmp_path / "worker.py").write_text("import os\nprint(__name__, os.path.basename(__file__))\n")
+    said = subprocess.run([sys.executable, str(tmp_path / "run.py")], capture_output=True, text=True, timeout=30, check=True).stdout
+    assert said.split() == ["__main__", "worker.py"]
 
 
 def test_the_scene_gets_the_tags_that_reach_their_bar(seek, monkeypatch):
@@ -272,7 +279,7 @@ def test_it_uses_its_own_ffmpeg_only_where_there_is_no_other(seek, tmp_path, mon
     monkeypatch.setattr(seek.shutil, "which", lambda name: None)
     with pytest.raises(ValueError, match="ffmpeg was not found"):
         worker.find_ffmpeg(seek, {})
-    own = tmp_path / "venv" / "bin" / "ffmpeg"
+    own = tmp_path.joinpath("venv", *(("Scripts", "ffmpeg.exe") if sys.platform == "win32" else ("bin", "ffmpeg")))
     own.parent.mkdir(parents=True)
     own.write_text("")
     assert worker.find_ffmpeg(seek, {}) == str(own)

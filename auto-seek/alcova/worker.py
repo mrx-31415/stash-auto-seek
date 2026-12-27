@@ -390,7 +390,7 @@ def threads(settings: dict, cores: int) -> int:
 
 
 def find_ffmpeg(seek, settings: dict) -> str:
-    own = os.path.join(HERE, "venv", "bin", "ffmpeg")  # from setup.sh, where the machine has none
+    own = os.path.join(HERE, "venv", *(("Scripts", "ffmpeg.exe") if os.name == "nt" else ("bin", "ffmpeg")))  # from its setup, where the machine has none
     try:
         return str(settings.get("ffmpeg") or "") or seek.find_ffmpeg("", {})
     except ValueError:
