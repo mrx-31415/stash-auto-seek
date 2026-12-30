@@ -571,7 +571,7 @@ def test_platform_choice(backend, monkeypatch):
     assert backend.platform_key() == "windows-x64"
     monkeypatch.setattr(backend.sys, "platform", "darwin")
     monkeypatch.setattr(backend.platform, "machine", lambda: "x86_64")
-    assert backend.platform_key() is None  # Intel Macs have no build
+    assert backend.platform_key() == "macos-x64"
     monkeypatch.setattr(backend.sys, "platform", "win32")
     monkeypatch.setattr(backend.platform, "machine", lambda: "ARM64")
     assert backend.platform_key() == "windows-arm64"

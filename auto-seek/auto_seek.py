@@ -392,7 +392,7 @@ def choose(size: str) -> None:
 # Hosted next to the models, pinned to a commit, with a GitHub release as the
 # fallback: the sha256 pin holds for every copy.
 RUNTIME_HF = (
-    "https://huggingface.co/mrx-31415/auto-seek/resolve/8eb9d9710ae0dee081f11d002e511ec1c74a747e/runtime/"
+    "https://huggingface.co/mrx-31415/auto-seek/resolve/6ef5904e145a7e07ce3c67629126993641366a49/runtime/"
 )
 RUNTIME_GH = "https://github.com/mrx-31415/stash-auto-seek/releases/download/auto-seek-runtime-v2/"
 MUSL = "https://github.com/mrx-31415/stash-curator/releases/download/auto-seek-runtime-v1/"
@@ -443,6 +443,20 @@ RUNTIMES = {
             "onnxruntime-osx-arm64-1.31.1/lib/libonnxruntime.1.31.1.dylib": "libonnxruntime.dylib",
             "onnxruntime-osx-arm64-1.31.1/LICENSE": "LICENSE",
             "onnxruntime-osx-arm64-1.31.1/ThirdPartyNotices.txt": "ThirdPartyNotices.txt",
+        },
+        "library": "libonnxruntime.dylib",
+    },
+    # Microsoft's own archive: 1.23 was the last with a build for Intel Macs
+    # (macOS 13.4 or later), so this one stays there.
+    "macos-x64": {
+        "path": "runtime/ort-1.23.2-macos-x64",
+        **hosted("onnxruntime-osx-x86_64-1.23.2.tgz"),
+        "sha256": "d10359e16347b57d9959f7e80a225a5b4a66ed7d7e007274a15cae86836485a6",
+        "size": 11676322,
+        "members": {
+            "./onnxruntime-osx-x86_64-1.23.2/lib/libonnxruntime.1.23.2.dylib": "libonnxruntime.dylib",
+            "./onnxruntime-osx-x86_64-1.23.2/LICENSE": "LICENSE",
+            "./onnxruntime-osx-x86_64-1.23.2/ThirdPartyNotices.txt": "ThirdPartyNotices.txt",
         },
         "library": "libonnxruntime.dylib",
     },

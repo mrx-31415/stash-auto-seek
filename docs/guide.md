@@ -46,8 +46,9 @@ before that.
 | Linux x86-64 | Microsoft's ONNX Runtime 1.31 | Tested |
 | Docker, ARM64 and 32-bit ARM | Alpine's ONNX Runtime 1.23 | New, untested |
 | Linux ARM64, Windows x86-64 and ARM64, Apple Silicon Macs | Microsoft's ONNX Runtime 1.31 | New, untested |
+| Intel Macs, macOS 13.4 or later | Microsoft's ONNX Runtime 1.23, the last for Intel Macs | New, tried only on GitHub's Intel Macs |
 
-Intel Macs and 32-bit ARM outside Docker have no ONNX Runtime build, so Auto Seek
+32-bit ARM outside Docker has no ONNX Runtime build, so Auto Seek
 reports that it can't run there. Docker users get the right build without doing
 anything.
 
