@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.10.0...auto-seek-v0.11.0) (2026-12-30)
+
+
+### Features
+
+* run on Intel Macs ([#61](https://github.com/mrx-31415/stash-auto-seek/issues/61)) ([efa3065](https://github.com/mrx-31415/stash-auto-seek/commit/efa30654056ca8038d5130d16f43b0b41a166940))
+
 ## [0.10.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.9.0...auto-seek-v0.10.0) (2026-12-27)
 
 
