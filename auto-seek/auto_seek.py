@@ -2611,7 +2611,8 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
         marker = {"act": act, "from": start, "to": b, "grid": grid, "lo": lo, "doubt": False}
         if act == CUMSHOT:
             marker.update({"from": max(0.0, start - FINISH_LEAD_S), "kind": finish_kind(rows, a, b)})
-        markers += split_subacts(rows, marker, spacing, threshold)
+        others = [(x, y) for other, x, y, *_ in found if other != act and other not in MARK_POSITIONS and not ACT_INFO[other].get("parent")]
+        markers += split_subacts(rows, marker, spacing, threshold, others)
     # A finish mid-scene with another near the end: the late one is the likelier
     # (hold set: wrong finishes 10 -> 8, the user's scenes 6 -> 1), so the early
     # one waits for a tick in Add markers.
@@ -2621,12 +2622,32 @@ def propose_markers(frames: list, duration: float, spacing: float, refined: dict
             if m["act"] == CUMSHOT and m["to"] < tail:
                 m["doubt"] = True
     markers.sort(key=lambda m: (m["from"], m["to"]))
-    return markers
+    return join_breaks(markers, position_stretches(rows, spacing), min(BREAK_S, duration / 10))
+
+
+def join_breaks(markers: list, positions: list, most: float) -> list:
+    """A position left for at most `most` seconds and taken up again is one
+    marker: another act came between (the camera on someone else, a kiss),
+    not another position. With frames close together the path through the
+    positions leaves one for such a break; 10 s apart it mostly holds on."""
+    out, last = [], None
+    for m in markers:
+        act = m["act"]
+        parent = ACT_INFO.get(act, {}).get("parent")
+        if act in MARK_POSITIONS or parent in MARK_POSITIONS:
+            if last and last["act"] == act and m["grid"] - last["to"] <= most and not any(
+                    p not in (act, parent) and a < m["grid"] and b > last["to"] for p, a, b in positions):  # fmt: skip
+                last["to"] = max(last["to"], m["to"])
+                continue
+            m = last = dict(m)
+        out.append(m)
+    return out
 
 
 SUBACT_MIN_FRAMES = 2  # grid frames at a subact's bar (a one-frame gap bridged) before it gets a marker of its own
 SPLIT_MIN_S = 30  # a parent piece left shorter than this by a split goes
 SUBACT_JOIN_S = 30  # a subact's stretches this close together are one
+BREAK_S = 60  # a position taken up again within this is one marker, as act_stretches bridges the other acts
 
 
 def subact_stretches(rows: list, act: str, a: float, b: float, spacing: float) -> list:
@@ -2660,10 +2681,25 @@ def subact_stretches(rows: list, act: str, a: float, b: float, spacing: float) -
     return out
 
 
-def split_subacts(rows: list, marker: dict, spacing: float, threshold: float) -> list:
+def join_covered(parts: list, others: list) -> list:
+    """A subact's stretches with a break of at most BREAK_S that another act
+    (`others`: from, to) covers for the most part, as one: what hid the
+    subact there was that act, not a turn to its parent."""
+    out: list = []
+    for kid, a, b in parts:
+        if out and out[-1][0] == kid:
+            end = out[-1][2]
+            if a - end <= BREAK_S and any(min(a, y) - max(end, x) > (a - end) / 2 for x, y in others):
+                out[-1] = (kid, out[-1][1], b)
+                continue
+        out.append((kid, a, b))
+    return out
+
+
+def split_subacts(rows: list, marker: dict, spacing: float, threshold: float, others: list = ()) -> list:
     """A parent act's marker with its subacts' stretches as markers of their
     own, the parent's marker split around them (pieces under SPLIT_MIN_S go)."""
-    parts = subact_stretches(rows, marker["act"], marker["from"], marker["to"], spacing)
+    parts = join_covered(subact_stretches(rows, marker["act"], marker["from"], marker["to"], spacing), others)
     if not parts:
         return [tag_subact(rows, marker)]
     out, at = [], marker["from"]
@@ -2829,7 +2865,7 @@ def scene_proposal(scene_id: str, server: dict, settings: dict, narrow: bool = T
             "scene_tags": [t["name"] for t in scene["tags"]], "run": marker_run(scene_id)}  # fmt: skip
 
 
-MARK_RULES = "m9"  # m9: reverse cowgirl and face sitting are markers of their own over their stretch (standing doggy stays a second tag), their parent's marker split around it; m8: reverse cowgirl, standing doggy and face sitting markers (the subact a second tag on its parent's marker); m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
+MARK_RULES = "m10"  # m10: a position (or subact) taken up again after a short break by another act is one marker; m9: reverse cowgirl and face sitting are markers of their own over their stretch (standing doggy stays a second tag), their parent's marker split around it; m8: reverse cowgirl, standing doggy and face sitting markers (the subact a second tag on its parent's marker); m2: patchy blocks dropped (DENSE); m3: one cum shot marker, its kind a second tag; m4: long finishes written, mid-scene ones doubted when the tail has one; m5: no handjob markers; m6: no fingering or breast worship markers either; m7: breast worship markers again, strong starts only  # bump when the marker rules change, so Refresh replaces older markers
 
 
 def made_by(settings: dict) -> str:

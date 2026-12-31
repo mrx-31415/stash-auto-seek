@@ -1949,6 +1949,36 @@ def test_a_subacts_stretches_close_together_are_one(backend, monkeypatch):
     assert parts([80, 1, 1, 1, 1, 1, 1]) == []
 
 
+def looked_at(backend, step, until, **spans):
+    """Frames every `step` s, each act at 95 inside its (from, to) spans."""
+    frames = []
+    for t in range(0, until, step):
+        row = [1] * len(backend.ACTS)
+        for act, where in spans.items():
+            if any(a <= t < b for a, b in where):
+                row[backend.ACTS.index(act.replace("_", " "))] = 95
+        frames.append([t, row])
+    return [(m["act"], m["from"], m["to"]) for m in backend.propose_markers(frames, until, step, {}, 0.8) if m["act"] in ("cowgirl", "reverse cowgirl", "missionary")]
+
+
+@pytest.mark.parametrize("step", [1, 2, 10])
+def test_a_short_break_by_another_act_leaves_a_position_one_marker(backend, step):
+    kiss = [(700, 740)]
+    assert looked_at(backend, step, 1800, cowgirl=[(600, 700), (740, 900)], kissing=kiss) == [("cowgirl", 600, 900)]
+    # A long break is one, and so is another position, however short.
+    assert looked_at(backend, step, 1800, cowgirl=[(600, 700), (800, 900)], kissing=[(700, 800)]) == [("cowgirl", 600, 700), ("cowgirl", 800, 900)]
+    apart = looked_at(backend, step, 1800, cowgirl=[(600, 700), (740, 900)], missionary=kiss)
+    assert apart == [("cowgirl", 600, 700), ("missionary", 700, 740), ("cowgirl", 740, 900)]
+
+
+@pytest.mark.parametrize("step", [2, 10])
+def test_a_subact_goes_on_through_a_break_another_act_covers(backend, step):
+    spans = {"cowgirl": [(600, 900)], "reverse_cowgirl": [(600, 700), (740, 900)]}
+    assert looked_at(backend, step, 1800, **spans, oral_on_her=[(700, 740)]) == [("reverse cowgirl", 600, 900)]
+    # Nothing in the way there: she did turn round.
+    assert looked_at(backend, step, 1800, **spans) == [("reverse cowgirl", 600, 700), ("cowgirl", 700, 740), ("reverse cowgirl", 740, 900)]
+
+
 def test_worker_hands_over_after_an_update(backend, monkeypatch):
     with backend.cache() as c:
         c.execute("INSERT INTO pending (scene_id, added_at, priority) VALUES ('1', 'x', 0), ('2', 'y', 0)")
