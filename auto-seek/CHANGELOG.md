@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.11.1](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.11.0...auto-seek-v0.11.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* keep a position one marker through a short break ([#63](https://github.com/mrx-31415/stash-auto-seek/issues/63)) ([d07affa](https://github.com/mrx-31415/stash-auto-seek/commit/d07affa8631f77b3648d2ff48fc37c2b2d500e82))
+
 ## [0.11.0](https://github.com/mrx-31415/stash-auto-seek/compare/auto-seek-v0.10.0...auto-seek-v0.11.0) (2026-12-30)
 
 
